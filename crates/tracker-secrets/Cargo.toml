@@ -1,0 +1,29 @@
+[package]
+name = "gespan-tracker-secrets"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+# An in-memory keychain for other crates' tests.
+testing = []
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { workspace = true, features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { workspace = true, features = ["windows-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { workspace = true, features = ["linux-native-sync-persistent", "crypto-rust"] }
+
+[target.'cfg(not(any(target_os = "macos", windows, target_os = "linux")))'.dependencies]
+keyring.workspace = true
+
+[dev-dependencies]
+gespan-tracker-secrets = { path = ".", features = ["testing"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

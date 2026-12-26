@@ -1,0 +1,719 @@
+//! Ephemeral, session-scoped publication of native visuals. No user MCP settings
+//! are changed. Stable provider capabilities can publish only during a live turn.
+use crate::visual::{self, VisualDocument};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    io::Read,
+    sync::{mpsc, Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+
+mod anchor;
+pub use anchor::{Anchors, GRACE as ANNOUNCEMENT_GRACE};
+
+const MAX_WIRE_BYTES: usize = 1_048_576;
+const MAX_SOURCE_BYTES: usize = visual::MAX_SOURCE_BYTES;
+
+/// Loaded through visual_docs or the CLI only when authoring a visual. Keep the
+/// SDK out of ordinary prompts, server instructions and tool descriptions.
+const DOCUMENTATION: &str = r#"Native session visuals
+Use visual_check to validate a visual, then visual_show to publish it into this
+conversation. They accept {source}; visual_show also accepts {title?,id?}.
+The source is a JavaScript function body with a `visual` SDK. Always return a render function. Use closure state for interactions. Example:
+const state = visual.state({count: 0});
+return () => visual.column([
+  visual.text('Counter', {size: 'title'}),
+  visual.stat('Count', String(state.count)),
+  visual.button('Add', () => { state.count += 1; })
+], {gap: 12});
+
+Answers that tell a story: publish one small visual per idea (a single chart,
+a stat row, a gauge) rather than one dashboard holding everything. Each
+visual_show returns an embed line such as ![Deploys per week](visual:deploys).
+Write your final reply as prose and put each embed line on its own line
+directly after the sentence it supports, so text and visuals alternate. The
+title becomes the caption; do not restate what the visual already shows.
+Visuals you never place appear above your reply. Choose short, readable ids.
+
+Native components:
+visual.column(children,{gap?}), row(children,{gap?}), grid(children,{columns?,gap?})
+visual.card(children,{gap?}) groups a chart or stats on a raised panel.
+visual.text(text,{size?,color?})
+visual.stat(label,value,{detail?,delta?,trend?,better?,color?}): delta is a signed
+change such as '+12.4%'; trend is an array of numbers drawn as a sparkline;
+better:'lower' colors a falling delta as good (latency, errors, cost).
+visual.table(columns,rows)
+visual.chart('bar'|'line'|'area',[{label,values,color?}],{labels?,height?})
+A single-series bar chart labels its latest bar; give each series its own color.
+visual.gauge(label,value,{min?,max?,unit?,color?}) for a reading against a range.
+visual.donut([{label,value,color?}],{label?,value?}) for parts of a whole;
+label and value are written in the middle (default: the total).
+visual.heatmap(rows,{rows?,columns?,color?}): rows is an array of equal-length
+number arrays, such as weekdays by weeks; labels are optional.
+visual.progress(label,value,{max?,detail?,color?})
+visual.button(label,onClick,{disabled?}), toggle(label,value,onChange)
+visual.slider(label,value,min,max,onChange,{step?}), tabs(labels,selected,onChange)
+visual.input(label,value,onChange,{placeholder?}), select(label,options,selectedIndex,onChange)
+Input handlers receive a string (up to 4096 bytes); select handlers receive an index.
+Select and input labels are not shown: make options and placeholders self-explanatory.
+visual.canvas(shapes,{width?,height?})
+Canvas shapes: visual.rect(x,y,w,h,{color?}), circle(x,y,r,{color?}),
+line(x1,y1,x2,y2,{color?,width?}), polyline([[x,y],...],{color?,width?}),
+label(x,y,text,{color?}): x is the left edge of the text and y is its baseline.
+visual.scene(objects,{width?,height?,camera?})
+Scene objects: visual.object({kind:'box'|'sphere'|'cylinder'|'cone'|'plane'},
+{position:[x,y,z],rotation:[x,y,z],scale:[x,y,z],color:'accent'}).
+Custom geometry: {kind:'mesh',vertices:[[x,y,z],...],indices:[[a,b,c],...]}
+or {kind:'line',points:[[x,y,z],...],width:1}. Rotations are radians.
+Camera: {eye:[5,4,6],target:[0,0,0],fov:45}. Use controls and state to change
+geometry or camera; every handler rerenders. State is local to this visual.
+
+Style is inherited from the app. Use semantic colors only: ink, muted, faint,
+accent, positive, negative, warning, series1 through series6. Text sizes are
+caption, small, body, subtitle, title, hero. Choose clear labels and restrained
+headings, use row/column/grid layouts, and allow the host width to determine
+layout. Use gaps around 8–16 and chart/canvas/scene heights around 220–360.
+Do not draw custom buttons, simulate a whole webpage, add a page background, or
+hardcode font families or CSS. Native controls and the app theme own those styles.
+Include units, chart legends, readable labels, and useful empty states. Keep
+supporting prose in the conversation.
+The sandbox has no DOM, network, files, timers, imports, or external libraries.
+No HTML, SVG markup, or shader code. Source is limited to 64 KiB; keep
+scripts compact. Check validates execution, the initial component tree, and representative controls;
+it does not capture a screenshot. Fix errors before publishing. Set a concise
+title for the published visual.
+"#;
+
+struct Wire {
+    session: i64,
+    request_id: String,
+    document: VisualDocument,
+}
+
+pub struct Publication {
+    pub document: VisualDocument,
+    pub reply: mpsc::Sender<Result<Value, String>>,
+    generation: u64,
+}
+
+struct ActiveTurn {
+    generation: u64,
+    send: mpsc::SyncSender<Publication>,
+    publications: usize,
+}
+
+struct SessionCapability {
+    generation: u64,
+    active: Option<ActiveTurn>,
+    receipts: HashMap<String, (String, Option<Value>)>,
+}
+
+struct Hub {
+    sessions: Mutex<HashMap<i64, SessionCapability>>,
+}
+
+/// Every session's turns, for the toolkit to reach. Only the currently
+/// attached turn receiver can accept a publication.
+fn hub() -> Arc<Hub> {
+    static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
+    HUB.get_or_init(|| {
+        Arc::new(Hub {
+            sessions: Mutex::new(HashMap::new()),
+        })
+    })
+    .clone()
+}
+
+pub struct Server {
+    hub: Arc<Hub>,
+    session: i64,
+    generation: u64,
+    publications: mpsc::Receiver<Publication>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.hub.sessions.lock() {
+            if let Some(session) = sessions.get_mut(&self.session) {
+                if session.generation == self.generation {
+                    session.active = None;
+                }
+            }
+        }
+    }
+}
+
+impl Server {
+    pub fn start(session: i64) -> Result<Self, String> {
+        let _span =
+            tracing::info_span!("mcp_start", server = "visual", session_id = session).entered();
+        Self::open(session)
+            .inspect_err(|error| tracing::warn!(%error, "could not start a tool server"))
+    }
+
+    fn open(session: i64) -> Result<Self, String> {
+        let hub = hub();
+        let (send, publications) = mpsc::sync_channel(16);
+        let generation = {
+            let mut sessions = hub
+                .sessions
+                .lock()
+                .map_err(|_| "Visual session unavailable")?;
+            let capability = sessions
+                .entry(session)
+                .or_insert_with(|| SessionCapability {
+                    generation: 0,
+                    active: None,
+                    receipts: HashMap::new(),
+                });
+            if capability.active.is_some() {
+                return Err("A visual session turn is already active".into());
+            }
+            capability.generation = capability.generation.wrapping_add(1);
+            capability.active = Some(ActiveTurn {
+                generation: capability.generation,
+                send,
+                publications: 0,
+            });
+            capability.generation
+        };
+        Ok(Self {
+            hub,
+            session,
+            generation,
+            publications,
+        })
+    }
+
+    pub fn drain(&self) -> Vec<Publication> {
+        self.publications
+            .try_iter()
+            .filter_map(|publication| {
+                if publication.generation == self.generation
+                    && active_generation(&self.hub, self.session) == Some(self.generation)
+                {
+                    Some(publication)
+                } else {
+                    let _ = publication
+                        .reply
+                        .send(Err("The session turn has ended".into()));
+                    None
+                }
+            })
+            .collect()
+    }
+}
+
+fn valid_document(document: &VisualDocument) -> Result<(), String> {
+    if document.source.len() > MAX_SOURCE_BYTES {
+        return Err("Visual source exceeds 64 KiB".into());
+    }
+    if document.id.is_empty()
+        || document.id.len() > 96
+        || !document
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return Err(
+            "Visual id must be 1–96 ASCII letters, numbers, underscores, or hyphens".into(),
+        );
+    }
+    if document.title.chars().count() > 160 {
+        return Err("Visual title exceeds 160 characters".into());
+    }
+    document.validate()?;
+    visual::check(&document.source)?;
+    Ok(())
+}
+
+fn active_generation(hub: &Hub, session: i64) -> Option<u64> {
+    hub.sessions
+        .lock()
+        .ok()?
+        .get(&session)?
+        .active
+        .as_ref()
+        .map(|active| active.generation)
+}
+
+/// The grant has already named the session, so the agent can only reach its
+/// own turn. Capture the active generation before executing source.
+fn deliver(wire: Wire, hub: &Hub) -> Value {
+    let generation = active_generation(hub, wire.session);
+    (|| -> Result<Value, String> {
+        if wire.request_id.is_empty() || wire.request_id.len() > 128 {
+            return Err("Invalid request id".into());
+        }
+        let signature =
+            Sha256::digest(serde_json::to_vec(&wire.document).map_err(|e| e.to_string())?)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+        {
+            let sessions = hub
+                .sessions
+                .lock()
+                .map_err(|_| "Visual session unavailable")?;
+            let capability = sessions
+                .get(&wire.session)
+                .ok_or("Visual publication requires an active session turn")?;
+            if let Some((previous, result)) = capability.receipts.get(&wire.request_id) {
+                if previous != &signature {
+                    return Err("Request id already used for another visual".into());
+                }
+                return result.clone().ok_or_else(|| {
+                    "Visual publication is still in progress; retry the same request id".into()
+                });
+            }
+        }
+        let generation = generation.ok_or("Visual publication requires an active session turn")?;
+        valid_document(&wire.document)?;
+        let (reply, result) = mpsc::channel();
+        {
+            let mut sessions = hub
+                .sessions
+                .lock()
+                .map_err(|_| "Visual session unavailable")?;
+            let capability = sessions
+                .get_mut(&wire.session)
+                .ok_or("Visual publication requires an active session turn")?;
+            let active = capability
+                .active
+                .as_mut()
+                .filter(|active| active.generation == generation)
+                .ok_or("The session turn has ended")?;
+            // A concurrent retry may have reserved this request during validation.
+            if capability.receipts.contains_key(&wire.request_id) {
+                return Err("Visual publication is in progress; retry the same request id".into());
+            }
+            if active.publications >= 64 {
+                return Err("This turn has reached its visual publication limit".into());
+            }
+            // Bound remembered receipts across a long-lived session. Pending
+            // requests are never evicted; older settled receipt ids may expire.
+            if capability.receipts.len() >= 512 {
+                let expired = capability
+                    .receipts
+                    .iter()
+                    .find(|(_, (_, receipt))| receipt.is_some())
+                    .map(|(key, _)| key.clone());
+                if let Some(expired) = expired {
+                    capability.receipts.remove(&expired);
+                } else {
+                    return Err("Visual receipt capacity reached".into());
+                }
+            }
+            active
+                .send
+                .try_send(Publication {
+                    document: wire.document,
+                    reply,
+                    generation,
+                })
+                .map_err(|_| "Visual publication queue unavailable")?;
+            active.publications += 1;
+            capability
+                .receipts
+                .insert(wire.request_id.clone(), (signature, None));
+        }
+        let started = Instant::now();
+        let result = loop {
+            if active_generation(hub, wire.session) != Some(generation) {
+                break Err("The session turn has ended".into());
+            }
+            match result.recv_timeout(Duration::from_millis(25)) {
+                Ok(result) => {
+                    if active_generation(hub, wire.session) != Some(generation) {
+                        break Err("The session turn has ended".into());
+                    }
+                    break result;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    break Err("Visual publication was not saved".into());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout)
+                    if started.elapsed() < Duration::from_secs(30) => {}
+                Err(_) => break Err("Visual publication timed out".into()),
+            }
+        };
+        let value = match result {
+            Ok(value) => json!({"ok":true,"result":value,"requestId":wire.request_id}),
+            Err(error) => json!({"ok":false,"error":error,"requestId":wire.request_id}),
+        };
+        if let Ok(mut sessions) = hub.sessions.lock() {
+            if let Some(capability) = sessions.get_mut(&wire.session) {
+                if let Some((_, receipt)) = capability.receipts.get_mut(&wire.request_id) {
+                    *receipt = Some(value.clone());
+                }
+            }
+        }
+        Ok(value)
+    })()
+    .unwrap_or_else(|error| json!({"ok":false,"error":error,"requestId":wire.request_id}))
+}
+
+/// Local validation never requires an active session capability.
+pub fn check(source: &str) -> Result<Value, String> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err("Visual source exceeds 64 KiB".into());
+    }
+    let tree = visual::check(source)?;
+    Ok(json!({"ok":true,"tree":tree}))
+}
+
+fn publish(input: Value, session: i64) -> Result<Value, String> {
+    if !input.is_object() {
+        return Err("Visual input must be an object".into());
+    }
+    for field in ["title", "id", "requestId"] {
+        if input.get(field).is_some_and(|value| !value.is_string()) {
+            return Err(format!("{field} must be a string"));
+        }
+    }
+    let source = input["source"]
+        .as_str()
+        .ok_or("source must be a JavaScript string")?;
+    let request_id = input["requestId"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{:032x}", rand::random::<u128>()));
+    if request_id.is_empty() || request_id.len() > 128 {
+        return Err("Request id must contain 1–128 bytes".into());
+    }
+    let document_id = Sha256::digest(request_id.as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let document = VisualDocument {
+        id: input["id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("visual-{document_id}")),
+        title: input["title"].as_str().unwrap_or("Visual").to_owned(),
+        source: source.to_owned(),
+    };
+    valid_document(&document)?;
+    let response = deliver(
+        Wire {
+            session,
+            request_id,
+            document: document.clone(),
+        },
+        &hub(),
+    );
+    if response["ok"] != true {
+        return Err(response["error"]
+            .as_str()
+            .unwrap_or("Visual publication failed")
+            .into());
+    }
+    let mut response = response;
+    response["embed"] = json!(embed(&document));
+    response["placement"] = json!(
+        "Put the embed line on its own line in your final reply, where this visual belongs. Do not describe or restate the visual around it."
+    );
+    Ok(response)
+}
+
+/// The Markdown line that places a published visual in an answer's prose.
+fn embed(document: &VisualDocument) -> String {
+    let caption: String = document
+        .title
+        .chars()
+        .map(|c| {
+            if matches!(c, '[' | ']' | '\n' | '\r') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("![{}](visual:{})", caption.trim(), document.id)
+}
+
+pub fn client(args: &[String]) -> Result<Value, String> {
+    let Some(action) = args
+        .first()
+        .filter(|a| !matches!(a.as_str(), "help" | "--help" | "-h"))
+    else {
+        return Ok(
+            json!({"help":format!("Usage: gespan-gpui visual docs\n       gespan-gpui visual check|show --input FILE [--title TITLE] [--id ID]\nFILE is JavaScript source, or JSON with source/title/id/requestId. Use - for stdin.\n{DOCUMENTATION}")}),
+        );
+    };
+    if action == "docs" {
+        if args.len() != 1 {
+            return Err("Usage: gespan-gpui visual docs".into());
+        }
+        return Ok(documentation());
+    }
+    if !matches!(action.as_str(), "check" | "show") {
+        return Err("Expected visual docs, visual check or visual show".into());
+    }
+    let mut input = None;
+    let mut title = None;
+    let mut id = None;
+    let mut request_id = None;
+    let mut args = args[1..].iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--input" => {
+                let path = args.next().ok_or("--input needs a path")?;
+                let reader: Box<dyn Read> = if path == "-" {
+                    Box::new(std::io::stdin())
+                } else {
+                    Box::new(std::fs::File::open(path).map_err(|e| e.to_string())?)
+                };
+                let mut text = String::new();
+                reader
+                    .take((MAX_WIRE_BYTES + 1) as u64)
+                    .read_to_string(&mut text)
+                    .map_err(|e| e.to_string())?;
+                if text.len() > MAX_WIRE_BYTES {
+                    return Err("Visual input exceeds 1 MiB".into());
+                }
+                input = Some(
+                    serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .filter(Value::is_object)
+                        .unwrap_or_else(|| json!({"source":text})),
+                );
+            }
+            "--json" => {
+                input = Some(
+                    serde_json::from_str(args.next().ok_or("--json needs JSON")?)
+                        .map_err(|e| e.to_string())?,
+                )
+            }
+            "--title" => title = Some(args.next().ok_or("--title needs a value")?.clone()),
+            "--id" => id = Some(args.next().ok_or("--id needs a value")?.clone()),
+            "--request-id" => {
+                request_id = Some(args.next().ok_or("--request-id needs a value")?.clone())
+            }
+            _ => return Err(format!("Unknown visual argument: {arg}")),
+        }
+    }
+    let mut input = input.ok_or("Pass --input FILE or --json JSON")?;
+    if !input.is_object() {
+        return Err("Visual input must be an object".into());
+    }
+    if let Some(title) = title {
+        input["title"] = title.into();
+    }
+    if let Some(id) = id {
+        input["id"] = id.into();
+    }
+    if let Some(request_id) = request_id {
+        input["requestId"] = request_id.into();
+    }
+    if action == "check" {
+        check(
+            input["source"]
+                .as_str()
+                .ok_or("source must be a JavaScript string")?,
+        )
+    } else {
+        crate::tool_servers::call_tool("visual_show", input)
+    }
+}
+
+fn documentation() -> Value {
+    json!({
+        "documentation": DOCUMENTATION,
+        "cli": {
+            "check": "gespan-gpui visual check --input FILE",
+            "show": "gespan-gpui visual show --input FILE --title TITLE"
+        }
+    })
+}
+
+pub fn tool_definitions() -> Vec<Value> {
+    let properties = json!({"source":{"type":"string","description":"JavaScript function body using the native visual SDK"}});
+    let mut show_properties = properties.clone();
+    show_properties["title"] = json!({"type":"string","maxLength":160});
+    show_properties["id"] = json!({"type":"string","maxLength":96,"description":"Optional document identifier. A new request appends a new visual; reuse requestId to retry a publication."});
+    show_properties["requestId"] = json!({"type":"string","maxLength":128,"description":"Reuse when retrying an uncertain publication"});
+    vec![
+        json!({"name":"visual_docs","description":"Read the native visual SDK reference, examples and styling rules when preparing an inline visual. Does not publish.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
+        json!({"name":"visual_check","description":"Validate a native visual program and representative controls without publishing. Returns its component tree. Read visual_docs for the SDK reference.","inputSchema":{"type":"object","properties":properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"openWorldHint":false}}),
+        json!({"name":"visual_show","description":"Publish a native visual for your reply. Returns an embed line: put it on its own line in your final reply where the visual belongs, between the sentences it supports. Read visual_docs first; validate with visual_check.","inputSchema":{"type":"object","properties":show_properties,"required":["source"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}),
+    ]
+}
+
+/// The visual tools, for sessions whose grant names them.
+pub(crate) struct Toolkit;
+
+impl mcp_hub::Toolkit for Toolkit {
+    fn name(&self) -> &'static str {
+        crate::tool_servers::VISUAL
+    }
+
+    fn tools(&self, _: &mcp_hub::Grant) -> Vec<Value> {
+        tool_definitions()
+    }
+
+    fn call(&self, grant: &mcp_hub::Grant, tool: &str, input: Value) -> Result<Value, String> {
+        match tool {
+            // A caller here has the tools; only the CLI's own docs name the CLI.
+            "visual_docs" => Ok(json!({"documentation": DOCUMENTATION})),
+            "visual_check" => input["source"]
+                .as_str()
+                .ok_or("source must be a JavaScript string".into())
+                .and_then(check),
+            "visual_show" => publish(input, grant.session),
+            _ => Err("Unknown native visual tool".into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn docs_name_the_cli_only_to_those_who_can_run_it() {
+        use mcp_hub::Toolkit as _;
+        let grant = mcp_hub::Grant {
+            session: 1,
+            workspace: "/work".into(),
+            toolkits: Default::default(),
+            servers: Default::default(),
+        };
+        let tool = super::Toolkit.call(&grant, "visual_docs", serde_json::json!({}));
+        assert!(tool.unwrap().get("cli").is_none());
+        assert!(super::documentation()["cli"]["show"].is_string());
+    }
+
+    use super::*;
+
+    fn input() -> Value {
+        json!({"source":"return () => visual.text('Hello');","title":"Hello","requestId":"test-request","id":"hello"})
+    }
+
+    #[test]
+    fn scoped_publication_acknowledges_after_save_and_deduplicates() {
+        let server = Server::start(42).unwrap();
+        let worker = std::thread::spawn(move || publish(input(), 42));
+        let publication = server
+            .publications
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        assert_eq!(publication.document.title, "Hello");
+        assert!(!worker.is_finished());
+        publication.reply.send(Ok(json!({"id":"hello"}))).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap()["result"]["id"], "hello");
+        assert!(publish(input(), 42).is_ok());
+        assert!(server.drain().is_empty());
+        let mut changed = input();
+        changed["source"] = "return () => visual.text('Changed');".into();
+        assert!(publish(changed, 42).unwrap_err().contains("already used"));
+    }
+
+    #[test]
+    fn another_session_and_an_ended_turn_cannot_publish() {
+        let server = Server::start(7).unwrap();
+        assert!(publish(input(), 8).is_err());
+        assert!(server.drain().is_empty());
+        drop(server);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(publish(input(), 7).is_err());
+    }
+
+    #[test]
+    fn publication_reports_persistence_failure() {
+        let server = Server::start(3).unwrap();
+        let worker = std::thread::spawn(move || publish(input(), 3));
+        let publication = server
+            .publications
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        publication.reply.send(Err("Saving failed".into())).unwrap();
+        assert!(worker
+            .join()
+            .unwrap()
+            .unwrap_err()
+            .contains("Saving failed"));
+    }
+
+    fn grant() -> mcp_hub::Grant {
+        mcp_hub::Grant {
+            session: 999_001,
+            workspace: "/work".into(),
+            toolkits: [crate::tool_servers::VISUAL.to_owned()].into(),
+            servers: Default::default(),
+        }
+    }
+
+    #[test]
+    fn local_validation_needs_no_turn() {
+        use mcp_hub::Toolkit as _;
+        assert!(check("return () => visual.text('Local');").is_ok());
+        assert!(check("while (true) {}").is_err());
+        assert!(check(&" ".repeat(MAX_SOURCE_BYTES + 1)).is_err());
+        let refused = Toolkit.call(&grant(), "visual_show", input()).unwrap_err();
+        assert_eq!(
+            refused,
+            "Visual publication requires an active session turn"
+        );
+        assert_eq!(tool_definitions().len(), 3);
+    }
+
+    #[test]
+    fn visual_reference_is_loaded_on_demand_without_global_instructions() {
+        use mcp_hub::Toolkit as _;
+        let metadata = serde_json::to_string(&Toolkit.tools(&grant())).unwrap();
+        assert!(
+            metadata.len() < 2_500,
+            "Discovery must stay small: {} bytes",
+            metadata.len()
+        );
+        assert!(!metadata.contains("visual.column"));
+        assert!(!metadata.contains("hardcode font"));
+        let reference = Toolkit.call(&grant(), "visual_docs", json!({})).unwrap();
+        assert!(reference["documentation"]
+            .as_str()
+            .unwrap()
+            .contains("visual.scene"));
+        assert!(reference["documentation"]
+            .as_str()
+            .unwrap()
+            .contains("Style is inherited from the app"));
+        assert_eq!(
+            reference["documentation"],
+            client(&["docs".into()]).unwrap()["documentation"]
+        );
+        assert!(client(&["docs".into(), "--input".into(), "unused".into()]).is_err());
+    }
+
+    #[test]
+    fn stable_session_configuration_rejects_old_in_flight_requests() {
+        let server = Server::start(83).unwrap();
+        let worker = std::thread::spawn(move || publish(input(), 83));
+        let old = server
+            .publications
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        drop(server);
+        let next = Server::start(83).unwrap();
+        let _ = old.reply.send(Ok(json!({"id":"old"})));
+        assert!(worker.join().unwrap().unwrap_err().contains("ended"));
+        assert!(next.drain().is_empty());
+    }
+
+    #[test]
+    fn a_refused_visual_server_start_is_logged() {
+        let _active = Server::start(91).unwrap();
+        let mut second = None;
+        let logged = crate::diagnostics::test_capture(|| second = Some(Server::start(91)));
+        assert!(second.unwrap().is_err());
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert_eq!(logged[0]["level"], "warn");
+        assert_eq!(logged[0]["span"], "mcp_start");
+        assert_eq!(logged[0]["session_id"], 91);
+        assert_eq!(
+            logged[0]["fields"],
+            json!({"server": "visual", "error": "A visual session turn is already active"})
+        );
+    }
+}

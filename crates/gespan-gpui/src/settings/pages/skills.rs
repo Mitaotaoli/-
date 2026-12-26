@@ -1,0 +1,774 @@
+use crate::{
+    settings::{
+        SettingsView,
+        management::Target,
+        widgets::{glass_secondary, icon_action, note},
+    },
+    theme::*,
+};
+use gpui::{
+    AnyElement, ClipboardItem, Context, Focusable, Role, SharedString, div, prelude::*, px,
+};
+/// The skills page's cards: (id, title, where they live).
+const SKILL_BUCKETS: [(&str, &str, &str); 3] = [
+    ("project", "项目", "当前项目的 .agents/skills"),
+    ("personal", "个人", "你的 ~/.agents/skills"),
+    ("gespan", "Gespan", "内置"),
+];
+/// Which card a skill lists in, by its scope.
+pub(in crate::settings) fn skill_bucket(scope: &str) -> usize {
+    match scope {
+        "user" => 1,
+        "builtin" => 2,
+        _ => 0,
+    }
+}
+
+impl SettingsView {
+    fn skill_create_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(e) = self.management.as_ref() else {
+            return div().into_any_element();
+        };
+        let name = e.name.clone();
+        let busy = e.busy;
+        let scope = e.scope.clone();
+        let error = e.error.clone();
+        let raw = name.read(cx).content.to_string();
+        let valid = gespan_core::skills::is_valid_skill_name(&gespan_core::skills::slug_name(&raw));
+        let project = !self.selected_project.is_empty() && self.selected_project != "~";
+        name.update(cx, |i, _| i.set_read_only(busy));
+        div()
+            .px(px(10.))
+            .py_2()
+            .child(
+                div()
+                    .mb_2()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(content(0.5))
+                    .child("创建可编辑的 SKILL.md。"),
+            )
+            .child(
+                div()
+                    .mb_2()
+                    .px_2()
+                    .py(px(6.))
+                    .rounded_md()
+                    .bg(content(0.1))
+                    .child(name),
+            )
+            .child(
+                div().mb_2().flex().gap_1().children(
+                    [
+                        ("project", "项目", ".agents/skills"),
+                        ("user", "个人", "~/.agents/skills"),
+                    ]
+                    .into_iter()
+                    .map(|(value, label, hint)| {
+                        let disabled = busy || (value == "project" && !project);
+                        div()
+                            .id(value)
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .flex_1()
+                            .min_w_0()
+                            .rounded_md()
+                            .px_2()
+                            .py(px(6.))
+                            .bg(content(if scope == value { 0.16 } else { 0.1 }))
+                            .when(disabled, |d| d.opacity(0.4))
+                            .text_color(content(if scope == value { 1. } else { 0.7 }))
+                            .child(div().text_size(px(12.)).line_height(px(16.)).child(label))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.))
+                                    .line_height(px(14.))
+                                    .text_color(content(0.4))
+                                    .child(hint),
+                            )
+                            .when(!disabled, |d| {
+                                d.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(e) = &mut this.management {
+                                            e.scope = value.into();
+                                        }
+                                        cx.notify();
+                                    }))
+                            })
+                    }),
+                ),
+            )
+            .when_some(error, |d, error| {
+                d.child(
+                    div()
+                        .mb_2()
+                        .text_size(px(12.))
+                        .text_color(content(0.7))
+                        .child(error),
+                )
+            })
+            .when(!raw.trim().is_empty() && !valid, |d| {
+                d.child(
+                    div()
+                        .mb_2()
+                        .text_size(px(12.))
+                        .text_color(content(0.5))
+                        .child("请使用小写字母、数字和连字符。"),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("cancel-skill")
+                            .role(Role::Button)
+                            .aria_label("取消")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(content(0.5))
+                            .when(busy, |d| d.opacity(0.4))
+                            .when(!busy, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_management(window, cx)
+                                    }))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("create-skill")
+                            .role(Role::Button)
+                            .aria_label("创建技能")
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(content(0.2))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(content(1.))
+                            .when(busy || !valid, |d| d.opacity(0.4))
+                            .when(!busy && valid, |d| {
+                                d.cursor_pointer().on_click(
+                                    cx.listener(|this, _, _, cx| this.submit_management(cx)),
+                                )
+                            })
+                            .child(if busy { "创建中…" } else { "创建" }),
+                    ),
+            )
+            .into_any_element()
+    }
+    fn preview_skill(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.skill_preview = Some(path.clone());
+        self.skill_preview_text = None;
+        self.skill_documents.clear();
+        self.skill_preview_generation += 1;
+        let generation = self.skill_preview_generation;
+        let work = cx.background_executor().spawn(async move {
+            let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            if size > 8 * 1024 * 1024 {
+                return Err("SKILL.md 文件过大，无法预览。".into());
+            }
+            std::fs::read_to_string(path)
+                .map(super::super::skill_document::DocumentData::new)
+                .map_err(|e| format!("无法读取 SKILL.md：{e}"))
+        });
+        self.skill_preview_task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.skill_preview_generation == generation {
+                    this.skill_preview_text = Some(result);
+                    this.skill_documents.clear();
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    pub(super) fn skills_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let query = self.skill_query.trim().to_lowercase();
+        let skills = self
+            .discovery
+            .skills
+            .iter()
+            .filter(|s| {
+                format!(
+                    "{} {} {} {}",
+                    s.name,
+                    s.description,
+                    s.path.display(),
+                    s.provider
+                )
+                .to_lowercase()
+                .contains(&query)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let adding = self
+            .management
+            .as_ref()
+            .is_some_and(|e| matches!(e.target, Target::Skill));
+        let busy = self.management.as_ref().is_some_and(|e| e.busy);
+        let preview_open = self
+            .skill_preview
+            .as_ref()
+            .is_some_and(|p| self.discovery.skills.iter().any(|s| &s.path == p));
+        let split = self
+            .skill_surface
+            .get()
+            .is_some_and(|b| b.size.width >= px(768.));
+        let mut list = div()
+            .mx_auto()
+            .w_full()
+            .max_w(px(crate::settings::quiet::PAGE_WIDTH + 64.))
+            .pt(px(28.))
+            .pb(px(40.))
+            .map(|d| if preview_open { d.px_4() } else { d.px_8() })
+            .child(crate::settings::widgets::glass_page_header(
+                "技能",
+                "发现并管理来自项目、个人和代理目录的技能文件。",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .pt(px(22.))
+                    .pb_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            // The count once it's known; nothing while loading.
+                            .when(!self.discovery_loading, |d| {
+                                d.child(
+                                    crate::glass::status(
+                                        format!("{} 项技能", skills.len()),
+                                        crate::glass::Tone::Muted,
+                                    )
+                                    .debug_selector(|| "settings-skills-count".into()),
+                                )
+                            })
+                            .child(
+                                crate::glass::field()
+                                    .max_w(px(260.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(icon("search-01", 14.).text_color(content(0.5)))
+                                    .child(
+                                        div().min_w_0().flex_1().child(self.skill_filter.clone()),
+                                    ),
+                            )
+                            .child(
+                                icon_action(
+                                    "refresh-skills",
+                                    "刷新技能",
+                                    "refresh-cw",
+                                    24.,
+                                    14.,
+                                    0.45,
+                                    self.discovery_loading,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if !this.discovery_loading {
+                                            this.refresh(cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        glass_secondary(
+                            "add-skill",
+                            if adding {
+                                "关闭技能表单"
+                            } else {
+                                "添加技能"
+                            },
+                            false,
+                            busy,
+                        )
+                        .debug_selector(|| "settings-add-skill".into())
+                        .child(if adding { "关闭" } else { "添加技能" })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this
+                                .management
+                                .as_ref()
+                                .is_some_and(|e| matches!(e.target, Target::Skill))
+                            {
+                                this.close_management(window, cx);
+                            } else {
+                                this.open_management(Target::Skill, window, cx);
+                            }
+                        })),
+                    ),
+            );
+        if adding {
+            list = list.child(
+                div()
+                    .debug_selector(|| "settings-skill-form".into())
+                    .mb_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .bg(content(0.03))
+                    .child(self.skill_create_form(cx)),
+            );
+        }
+        if self.discovery_loading {
+            list = list.child(
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(0.45))
+                    .child("正在加载技能…"),
+            );
+        } else {
+            let mut rows = Vec::new();
+            if skills.is_empty() {
+                rows.push(
+                    if self.discovery.skills.is_empty() {
+                        crate::settings::widgets::empty(
+                            "settings-skills-empty",
+                            "sparkles",
+                            "暂无技能",
+                            "新建一个技能，或向当前项目或主目录添加技能文件。",
+                        )
+                    } else {
+                        crate::settings::widgets::empty(
+                            "settings-skills-no-match",
+                            "search-01",
+                            "无匹配的技能",
+                            "请尝试其他名称或清空搜索条件。",
+                        )
+                    }
+                    .into_any_element(),
+                );
+            }
+            // Project, Personal and Gespan skills each get their own card.
+            let mut buckets: [Vec<AnyElement>; 3] = Default::default();
+            for (ix, skill) in skills.into_iter().enumerate() {
+                let b = skill_bucket(&skill.scope);
+                let first_in = buckets.get(b).is_none_or(Vec::is_empty);
+                let path = skill.path.clone();
+                let skill_path = path.display().to_string();
+                let enabled = !self.prefs.disabled_skill_paths.contains(&skill_path);
+                let preview = path.clone();
+                let copy = path.clone();
+                let reveal = path.clone();
+                let name = skill.name.clone();
+                let Some(bucket) = buckets.get_mut(b) else {
+                    continue;
+                };
+                bucket.push(
+                    div()
+                        .id(SharedString::from(format!("settings-skill-{ix}")))
+                        .when(!enabled, |d| d.opacity(0.5))
+                        .when(self.skill_preview.as_ref() == Some(&path), |d| {
+                            d.bg(content(0.05))
+                        })
+                        .when(!first_in, |d| {
+                            d.border_t_1().border_color(crate::glass::hairline())
+                        })
+                        .px_4()
+                        .py(px(10.))
+                        .line_height(px(16.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("preview-name")
+                                        .role(Role::Button)
+                                        .aria_label(format!("预览 {}", skill.name))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .cursor_pointer()
+                                        .child(skill.name.clone())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.preview_skill(preview.clone(), cx);
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(80.))
+                                        .flex_shrink_0()
+                                        .truncate()
+                                        .text_right()
+                                        .text_size(px(11.))
+                                        .text_color(content(0.4))
+                                        .child(skill.provider),
+                                )
+                                .child(self.toggle(
+                                    "include-skill",
+                                    format!("在 Gespan 目录中包含 {}", skill.name),
+                                    enabled,
+                                    false,
+                                    cx,
+                                    move |this, on, cx| {
+                                        this.update(cx, |p| {
+                                            p.disabled_skill_paths.retain(|p| p != &skill_path);
+                                            if !on {
+                                                p.disabled_skill_paths.push(skill_path.clone());
+                                            }
+                                        })
+                                    },
+                                )),
+                        )
+                        .when(!skill.description.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .mt(px(2.))
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(content(0.55))
+                                    .child(skill.description),
+                            )
+                        })
+                        .child(
+                            div()
+                                .mt(px(2.))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(content(0.35))
+                                        .child(path.display().to_string()),
+                                )
+                                .child(
+                                    icon_action(
+                                        "skill-preview",
+                                        format!("预览技能 {name}"),
+                                        "eye",
+                                        20.,
+                                        12.,
+                                        0.4,
+                                        false,
+                                    )
+                                    .debug_selector(|| "skill-preview-action".into())
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.preview_skill(path.clone(), cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    icon_action(
+                                        "skill-copy",
+                                        format!("复制 {name} 的路径"),
+                                        "copy",
+                                        20.,
+                                        12.,
+                                        0.4,
+                                        false,
+                                    )
+                                    .debug_selector(|| "skill-copy-action".into())
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy.display().to_string(),
+                                            ))
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    icon_action(
+                                        "skill-reveal",
+                                        format!("在文件管理器中显示 {name}"),
+                                        "folder-open",
+                                        20.,
+                                        12.,
+                                        0.4,
+                                        false,
+                                    )
+                                    .debug_selector(|| "skill-reveal-action".into())
+                                    .on_click(move |_, _, cx| cx.reveal_path(&reveal)),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if !rows.is_empty() {
+                list = list.child(crate::glass::card().overflow_hidden().children(rows));
+            }
+            for (cards, &(id, title, hint)) in buckets.into_iter().zip(SKILL_BUCKETS.iter()) {
+                if cards.is_empty() {
+                    continue;
+                }
+                list = list.child(
+                    div()
+                        .debug_selector(move || format!("settings-skills-{id}"))
+                        .mt(px(18.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .px(px(4.))
+                                .flex()
+                                .items_baseline()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(content(0.55))
+                                        .child(format!("{} · {hint}", cards.len())),
+                                ),
+                        )
+                        .child(crate::glass::card().overflow_hidden().children(cards)),
+                );
+            }
+        }
+        list = list.child(div().pt_3().text_size(px(12.)).line_height(px(16.)).text_color(content(0.4))
+            .child("隐藏的技能仍保留在磁盘上，仅从 Gespan 选择器中移除。由提供商管理的技能和命令不受影响。"));
+        let surface = self.skill_surface.clone();
+        let view = cx.weak_entity();
+        let mut layout = div()
+            .id("skills-surface")
+            .debug_selector(|| "skills-surface".into())
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .when(!split, |d| d.flex_col())
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let split = bounds.size.width >= px(768.);
+                        let changed = surface
+                            .get()
+                            .is_none_or(|old| (old.size.width >= px(768.)) != split);
+                        surface.set(Some(bounds));
+                        if changed {
+                            let view = view.clone();
+                            window.on_next_frame(move |_, cx| {
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            });
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(
+                div()
+                    .id("skills-list-scroll")
+                    .debug_selector(|| "skills-list-scroll".into())
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(list),
+            );
+        if let Some(skill) = self
+            .skill_preview
+            .as_ref()
+            .and_then(|p| self.discovery.skills.iter().find(|s| &s.path == p))
+            .cloned()
+        {
+            let source = self
+                .prefs
+                .skill_source_paths
+                .contains(&skill.path.display().to_string());
+            let document = self
+                .skill_preview_text
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .cloned()
+                .map(|data| {
+                    self.skill_documents
+                        .entry((skill.path.clone(), source))
+                        .or_insert_with(|| {
+                            cx.new(|_| {
+                                super::super::skill_document::SkillDocument::new(data, source)
+                            })
+                        })
+                        .clone()
+                });
+            layout = layout.child(
+                div()
+                    .id("skill-preview-pane")
+                    .debug_selector(|| "skill-preview-pane".into())
+                    .role(Role::Region)
+                    .aria_label("技能预览")
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(split, |d| d.max_w(px(720.)))
+                    // The preview is a card of its own beside the list.
+                    .rounded(px(14.))
+                    .border_1()
+                    .border_color(crate::glass::edge())
+                    .bg(crate::glass::fill())
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .px_4()
+                            .pt_4()
+                            .pb_2()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(16.))
+                                    .line_height(px(24.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(skill.name),
+                            )
+                            .child(
+                                icon_action(
+                                    "close-skill-preview",
+                                    "关闭技能预览",
+                                    "x",
+                                    24.,
+                                    14.,
+                                    0.45,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.skill_preview = None;
+                                        window.focus(
+                                            &this.skill_filter.read(cx).focus_handle(cx),
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px_4()
+                            .pt_1()
+                            .pb_3()
+                            .flex_shrink_0()
+                            .border_b_1()
+                            .border_color(content(0.1))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(content(0.5))
+                                    .child(skill.path.display().to_string()),
+                            )
+                            .child(
+                                div()
+                                    .mt_3()
+                                    .flex()
+                                    .justify_end()
+                                    .child(self.skill_mode_toggle(source, cx)),
+                            ),
+                    )
+                    .child(div().min_w_0().min_h_0().flex_1().child(
+                        if let Some(Err(error)) = &self.skill_preview_text {
+                            div()
+                                .px_4()
+                                .py_5()
+                                .id("skill-read-error")
+                                .role(Role::Alert)
+                                .text_size(px(12.))
+                                .text_color(gpui::rgb(0xf87171))
+                                .child(error.clone())
+                                .into_any_element()
+                        } else if let Some(document) = document {
+                            document.into_any_element()
+                        } else {
+                            note("正在加载技能…")
+                        },
+                    )),
+            );
+        }
+        vec![layout.into_any_element()]
+    }
+    fn skill_mode_toggle(&self, source: bool, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("skill-document-mode")
+            .role(Role::TabList)
+            .aria_label("Markdown 视图")
+            .flex()
+            .rounded_md()
+            .border_1()
+            .border_color(content(0.1))
+            .bg(content(0.1))
+            .p(px(2.))
+            .children(
+                [(false, "preview", "预览"), (true, "source", "源码")]
+                    .into_iter()
+                    .map(|(value, id, label)| {
+                        div()
+                            .id(id)
+                            .debug_selector(move || {
+                                format!("settings-skill-document-{id}")
+                            })
+                            .role(Role::Tab)
+                            .aria_label(label)
+                            .aria_selected(source == value)
+                            .rounded(px(4.))
+                            .px_2()
+                            .py(px(2.))
+                            .text_size(px(11.))
+                            .line_height(px(16.))
+                            .text_color(content(if source == value { 1. } else { 0.45 }))
+                            .when(source == value, |d| d.bg(content(0.12)))
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(content(0.8)))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(path) = &this.skill_preview {
+                                    let path = path.display().to_string();
+                                    this.update(cx, |p| {
+                                        p.skill_source_paths.retain(|s| s != &path);
+                                        if value {
+                                            p.skill_source_paths.push(path);
+                                        }
+                                    });
+                                }
+                            }))
+                    }),
+            )
+            .into_any_element()
+    }
+}

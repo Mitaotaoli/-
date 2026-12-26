@@ -1,0 +1,55 @@
+name: Build Windows (Chinese)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - zh-cn
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build gespan-gpui.exe (zh-CN)
+    runs-on: windows-latest
+    env:
+      CARGO_BUILD_JOBS: 2
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          key: windows-zh-x86_64
+          cache-on-failure: true
+
+      - name: Fetch sherpa-onnx static libraries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/fetch-sherpa-onnx.mjs --out "$RUNNER_TEMP/sherpa-onnx" --target 'x86_64-pc-windows-msvc'
+          echo "SHERPA_ONNX_ARCHIVE_DIR=$RUNNER_TEMP/sherpa-onnx" >> "$GITHUB_ENV"
+
+      - name: Build optimized gespan-gpui.exe
+        run: cargo build --locked --manifest-path crates/gespan-gpui/Cargo.toml -p gespan-gpui --target x86_64-pc-windows-msvc --release
+
+      - name: Upload Windows Chinese binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: gespan-gpui-windows-zh
+          path: target/x86_64-pc-windows-msvc/release/gespan-gpui.exe
+          if-no-files-found: error

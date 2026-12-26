@@ -1,0 +1,1268 @@
+//! The Settings building blocks: PageHeader, Group, Row, Toggle,
+//! Segmented, Slider, Select and SecondaryButton, at their Tailwind metrics.
+use super::{SettingsView, SliderKind, quiet};
+use crate::{
+    popover::{Align, Anchor, AnchorSlot, Side, popover},
+    theme::*,
+};
+use gpui::{
+    AnyElement, Context, Div, ElementId, FontWeight, Hsla, MouseButton, MouseDownEvent, Role,
+    SharedString, Stateful, div, prelude::*, px, relative, rgb,
+};
+
+pub(super) const RED: u32 = 0xf87171;
+/// `text-[12px] leading-relaxed` and `text-[13px]` line boxes.
+const RELAXED_12: f32 = 19.5;
+
+pub(super) fn red(alpha: f32) -> Hsla {
+    let mut color: Hsla = rgb(RED).into();
+    color.a = alpha;
+    color
+}
+pub(super) fn accent(alpha: f32) -> Hsla {
+    let mut color: Hsla = accent_color();
+    color.a = alpha;
+    color
+}
+
+/// PageHeader: the page's title and what it is for.
+pub(super) fn page_header(title: &'static str, description: &'static str) -> Div {
+    div()
+        .debug_selector(|| "settings-page-header".into())
+        .pb_4()
+        .child(
+            div()
+                .text_size(px(20.))
+                .line_height(px(25.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(content(1.))
+                .child(title),
+        )
+        .child(
+            div()
+                .mt(px(6.))
+                .max_w(px(576.))
+                .text_size(px(13.))
+                .line_height(px(21.125))
+                .text_color(content(0.45))
+                .child(description),
+        )
+}
+
+/// The quiet PageHeader (`.sa-h`): a 22px title over one muted line.
+pub(super) fn glass_page_header(title: &'static str, description: &'static str) -> Div {
+    quiet::title(title, description).debug_selector(|| "settings-page-header".into())
+}
+
+/// The hue track: the colour wheel unrolled, so each position shows the hue
+/// it sets.
+fn hue_track() -> Div {
+    let stops = 8;
+    div()
+        .absolute()
+        .inset_0()
+        .rounded_full()
+        .overflow_hidden()
+        .flex()
+        .children((0..stops).map(|ix| {
+            let at = |i: usize| gpui::hsla(i as f32 / stops as f32, 0.78, 0.6, 1.);
+            div().h_full().flex_1().bg(gpui::linear_gradient(
+                90.,
+                gpui::linear_color_stop(at(ix), 0.),
+                gpui::linear_color_stop(at(ix + 1), 1.),
+            ))
+        }))
+}
+
+/// A picture option: a small preview over its name, ringed in the accent
+/// once chosen.
+pub(super) fn picture_option(
+    id: SharedString,
+    preview: Div,
+    label: &'static str,
+    selected: bool,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(content(if selected { 1. } else { 0.62 }))
+        .hover(|s| s.text_color(content(1.)))
+        .child(preview.overflow_hidden().relative().border_1().map(|d| {
+            if selected {
+                d.border_color(accent_color()).shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(0.), accent_color().opacity(0.35))
+                        .spread_radius(px(2.)),
+                ])
+            } else {
+                d.border_color(content(0.1))
+            }
+        }))
+        .child(label)
+}
+
+/// A muted line inside a group card: an empty state or a hint.
+pub(super) fn note(text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .px_4()
+        .py(px(14.))
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .text_color(content(0.45))
+        .child(text.into())
+        .into_any_element()
+}
+
+/// A section with nothing in it: the glass empty state (orb, title, hint),
+/// padded to sit inside a card. `id` names it for tests. Wrap it in
+/// [`empty_card`] where it stands alone.
+pub(super) fn empty(
+    id: &'static str,
+    icon: &'static str,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+) -> Div {
+    div()
+        .debug_selector(move || id.into())
+        .px(px(24.))
+        .py(px(28.))
+        .child(crate::glass::empty_state(icon, title, hint))
+}
+
+/// [`empty`] on its own glass card, for a section whose list is the card.
+pub(super) fn empty_card(
+    id: &'static str,
+    icon: &'static str,
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+) -> AnyElement {
+    crate::glass::card()
+        .child(empty(id, icon, title, hint))
+        .into_any_element()
+}
+
+/// A glass button with its icon before the label, as the mocks draw
+/// "+ Add …" actions. [`crate::glass::button`] puts its label first.
+pub(in crate::settings) fn icon_button_labelled(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    label: &'static str,
+    kind: crate::glass::Button,
+) -> Stateful<Div> {
+    use crate::glass::Button;
+    let base = div()
+        .id(id)
+        .cursor_pointer()
+        .h(px(32.))
+        .px(px(14.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(7.))
+        .rounded(px(9.))
+        .text_size(px(13.))
+        .whitespace_nowrap();
+    let (ink, base) = match kind {
+        Button::Primary => (
+            background_base(),
+            base.bg(content(0.94))
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(|s| s.bg(content(1.))),
+        ),
+        Button::Glass => (
+            content(0.9),
+            base.bg(crate::glass::fill_strong())
+                .border_1()
+                .border_color(crate::glass::edge())
+                .hover(|s| s.bg(content(0.12))),
+        ),
+        Button::Ghost => (content(0.62), base.hover(|s| s.bg(content(0.08)))),
+    };
+    base.text_color(ink)
+        .child(icon(icon_path, 14.).text_color(ink))
+        .child(label)
+}
+
+/// Settings' secondary button on the glass pages: a glass plate, or red
+/// text when it destroys something. Same arguments as [`secondary_button`].
+pub(super) fn glass_secondary(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    danger: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .h(px(28.))
+        .px(px(11.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .text_size(px(12.5))
+        .whitespace_nowrap()
+        .map(|d| {
+            if danger {
+                d.text_color(red(1.))
+            } else {
+                d.bg(crate::glass::fill_strong())
+                    .border_1()
+                    .border_color(crate::glass::edge())
+                    .text_color(content(0.9))
+            }
+        })
+        .map(|d| {
+            if disabled {
+                d.opacity(0.4)
+            } else if danger {
+                d.cursor_pointer().hover(|s| s.bg(red(0.1)))
+            } else {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(content(0.12)).text_color(content(1.)))
+            }
+        })
+}
+
+pub(crate) fn secondary_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    danger: bool,
+    disabled: bool,
+) -> Stateful<Div> {
+    button_base(id, label).map(|d| {
+        if disabled {
+            d.opacity(0.4).text_color(if danger {
+                rgb(RED).into()
+            } else {
+                content(0.7)
+            })
+        } else if danger {
+            d.cursor_pointer()
+                .text_color(rgb(RED))
+                .hover(|s| s.border_color(red(0.4)).bg(red(0.1)))
+        } else {
+            d.cursor_pointer()
+                .text_color(content(0.7))
+                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+        }
+    })
+}
+
+fn button_base(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.))
+        .rounded_md()
+        .border_1()
+        .border_color(content(0.1))
+        .px(px(10.))
+        .py_1()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .whitespace_nowrap()
+}
+
+/// Borderless, square icon actions used by SkillsPage and PilotRow.
+pub(super) fn icon_action(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    path: &'static str,
+    side: f32,
+    icon_side: f32,
+    alpha: f32,
+    disabled: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.into())
+        .group("settings-icon-action")
+        .size(px(side))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(if side == 20. { 4. } else { 6. }))
+        .text_color(content(alpha))
+        .when(disabled, |d| d.opacity(0.4))
+        .when(!disabled, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+        })
+        .child(
+            icon(path, icon_side)
+                .text_color(content(alpha))
+                .when(!disabled, |i| {
+                    i.group_hover("settings-icon-action", |s| s.text_color(content(1.)))
+                }),
+        )
+}
+
+pub(crate) fn primary_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    disabled: bool,
+) -> Stateful<Div> {
+    let mut ink = shell_fill();
+    ink.a = 1.;
+    button_base(id, label)
+        .border_0()
+        .bg(content(1.))
+        .text_color(ink)
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .map(|d| {
+            if disabled {
+                d.opacity(0.4)
+            } else {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(content(0.85)).text_color(ink))
+            }
+        })
+}
+
+impl SettingsView {
+    /// Whether the open page uses the glass presentation; see [`Section::glass`].
+    pub(super) fn glass(&self) -> bool {
+        self.section.glass()
+    }
+
+    /// The width a slider's thumb takes from its track's travel.
+    pub(super) fn slider_thumb(&self) -> f32 {
+        if self.glass() { 16. } else { 12. }
+    }
+
+    pub(super) fn flashing(&self, id: Option<&str>) -> bool {
+        id.is_some() && self.revealed.as_deref() == id
+    }
+
+    /// Group: a titled card. `first` drops the `pt-8` the CSS `first:` does.
+    pub(super) fn group(
+        &self,
+        id: Option<&'static str>,
+        first: bool,
+        title: impl IntoElement,
+        description: Option<SharedString>,
+        action: Option<AnyElement>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let flash = self.flashing(id);
+        if self.glass() {
+            return self.glass_group(id, title, description, action, None, children);
+        }
+        div()
+            .relative()
+            .when(!first, |d| d.pt_8())
+            .when_some(id, |d, id| d.child(self.reveal_probe(id)))
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_4()
+                    .pb(px(10.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(19.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(content(1.))
+                                    .child(title),
+                            )
+                            .when_some(description, |d, text| {
+                                d.child(
+                                    div()
+                                        .mt_1()
+                                        .text_size(px(12.))
+                                        .line_height(px(RELAXED_12))
+                                        .text_color(content(0.45))
+                                        .child(text),
+                                )
+                            }),
+                    )
+                    .when_some(action, |d, action| {
+                        d.child(div().flex_shrink_0().pb(px(2.)).child(action))
+                    }),
+            )
+            .child(
+                div()
+                    .overflow_hidden()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(if flash { accent(0.6) } else { content(0.1) })
+                    .bg(content(0.03))
+                    .flex()
+                    .flex_col()
+                    .children(children),
+            )
+            .into_any_element()
+    }
+
+    /// The quiet Group (`.sa-one`): one card whose 44px header holds the
+    /// title, its line and any action; the rows part on inset hairlines.
+    /// `toolbar` (a search, a filter) sits in the card under the header. A
+    /// group with no rows is only the header, with its cards after it.
+    pub(super) fn glass_group(
+        &self,
+        id: Option<&'static str>,
+        title: impl IntoElement,
+        description: Option<SharedString>,
+        action: Option<AnyElement>,
+        toolbar: Option<AnyElement>,
+        children: Vec<AnyElement>,
+    ) -> AnyElement {
+        let flash = self.flashing(id);
+        let head = div()
+            .min_h(px(quiet::HEAD_HEIGHT))
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(4.))
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(content(0.64))
+                            .child(title),
+                    )
+                    .when_some(description, |d, text| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(quiet::muted())
+                                .child(text),
+                        )
+                    }),
+            )
+            .children(action.map(|action| div().flex_shrink_0().child(action)));
+        let header_only = children.is_empty();
+        // One inset in or out of a card: a toolbar keeps its place.
+        let toolbar = toolbar.map(|bar| div().px(px(16.)).pb(px(8.)).child(bar));
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .when_some(id, |d, id| d.child(self.reveal_probe(id)))
+            .map(|d| {
+                if header_only {
+                    d.child(head).children(toolbar)
+                } else {
+                    d.child(
+                        quiet::card()
+                            .when(flash, |d| d.shadow(quiet::ring(accent(0.6))))
+                            .child(head)
+                            .children(toolbar)
+                            .children(children),
+                    )
+                }
+            })
+            .into_any_element()
+    }
+
+    /// Row: a label and description beside its controls. Rows draw their
+    /// own top rule, which reads the same as Tailwind's `border-b` with
+    /// `last:border-b-0`.
+    pub(super) fn row(
+        &self,
+        id: Option<&'static str>,
+        first: bool,
+        label: impl IntoElement,
+        description: Option<SharedString>,
+        controls: Vec<AnyElement>,
+    ) -> AnyElement {
+        let description = description.map(|text| self.description(text));
+        self.row_parts(id, first, label, description, controls, false)
+    }
+
+    /// A row's muted description line.
+    pub(super) fn description(&self, text: impl Into<SharedString>) -> AnyElement {
+        let glass = self.glass();
+        div()
+            .mt(px(if glass { 2. } else { 4. }))
+            .text_size(px(12.))
+            .line_height(px(if glass { 18. } else { RELAXED_12 }))
+            .text_color(if glass { quiet::muted() } else { content(0.45) })
+            .child(self.text.text(text))
+            .into_any_element()
+    }
+
+    /// [`Self::row`] with any description element. `top` aligns the label
+    /// with the top of tall controls, such as a grid of picture options.
+    pub(super) fn row_parts(
+        &self,
+        id: Option<&'static str>,
+        first: bool,
+        label: impl IntoElement,
+        description: Option<AnyElement>,
+        controls: Vec<AnyElement>,
+        top: bool,
+    ) -> AnyElement {
+        let flash = self.flashing(id);
+        let glass = self.glass();
+        let narrow = self.narrow();
+        let toggle_only = id.is_some_and(|id| {
+            matches!(
+                id,
+                "sounds"
+                    | "notifications"
+                    | "tab-animations"
+                    | "quick-composer"
+                    | "action-opens-terminal"
+                    | "close-to-tray"
+                    | "main-pane-glass"
+                    | "show-excluded-files"
+                    | "anchor-prompts"
+                    | "paced-reveal"
+                    | "composer-autocorrect"
+                    | "format-on-save"
+                    | "composer-mascot"
+                    | "empty-session-games"
+                    | "show-remaining-usage"
+                    | "mask-emails"
+                    | "claude-hooks"
+                    | "decision-log"
+                    | "decision-meaning"
+                    | "pilot-menu-bar-icon"
+                    | "show-archived"
+                    | "sidebar-notes"
+                    | "sidebar-board"
+                    | "sidebar-automations"
+                    | "sidebar-inbox"
+                    | "sidebar-pilots"
+            )
+        });
+        let stacked = narrow && !toggle_only;
+        div()
+            .debug_selector(|| format!("settings-row-{}", id.unwrap_or("anonymous")))
+            .relative()
+            .flex()
+            .map(|d| {
+                if glass && !stacked && !top {
+                    d.items_center()
+                } else {
+                    d.items_start()
+                }
+            })
+            .map(|d| {
+                if stacked {
+                    d.flex_col().gap_3()
+                } else {
+                    d.gap_6()
+                }
+            })
+            .px_4()
+            .map(|d| {
+                // A quiet row stands at least 56px and parts on an inset hairline.
+                if glass {
+                    d.min_h(px(quiet::ROW_MIN_HEIGHT))
+                        .py(px(12.))
+                        .when(!first, |d| d.child(quiet::hairline()))
+                } else {
+                    d.py(px(14.))
+                        .when(!first, |d| d.border_t_1().border_color(content(0.05)))
+                }
+            })
+            .when(flash, |d| d.bg(accent(0.1)))
+            .when_some(id, |d, id| d.child(self.reveal_probe(id)))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(if glass { 18. } else { 19.5 }))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(1.))
+                            .child(label),
+                    )
+                    .children(description),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .map(|d| {
+                        if stacked {
+                            d.max_w_full()
+                        } else {
+                            d.max_w(relative(0.6))
+                        }
+                    })
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .map(|d| {
+                        if stacked {
+                            d.justify_start()
+                        } else {
+                            d.justify_end()
+                        }
+                    })
+                    .gap_2()
+                    .children(controls),
+            )
+            .into_any_element()
+    }
+
+    /// Where search lands: each target reports its place in the page.
+    pub(in crate::settings) fn reveal_probe(&self, id: &'static str) -> AnyElement {
+        let slot = self.targets.borrow_mut().entry(id).or_default().clone();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(slot.layout_probe())
+            .into_any_element()
+    }
+
+    /// The page is drawn under 560px wide: rows stack their controls under
+    /// their label.
+    pub(super) fn narrow(&self) -> bool {
+        let width = self.scroll.bounds().size.width;
+        width > px(0.) && width < px(560.)
+    }
+
+    /// Toggle: the quiet 30×18 switch, or the plain 36×20 one with a
+    /// 16px knob.
+    pub(super) fn toggle(
+        &self,
+        id: &'static str,
+        label: impl Into<SharedString>,
+        on: bool,
+        disabled: bool,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let id_key = SharedString::from(format!("toggle-{id}"));
+        let switch = if self.glass() {
+            quiet::switch(id_key, label, on)
+        } else {
+            div()
+                .id(id_key)
+                .role(Role::Switch)
+                .aria_label(label.into())
+                .aria_toggled(if on {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .relative()
+                .flex_shrink_0()
+                .rounded_full()
+                .h(px(20.))
+                .w(px(36.))
+                .bg(if on { accent_color() } else { content(0.2) })
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.))
+                        .left(px(if on { 18. } else { 2. }))
+                        .size(px(16.))
+                        .rounded_full()
+                        .bg(rgb(0xffffff)),
+                )
+        };
+        switch
+            .debug_selector(move || format!("settings-toggle-{id}"))
+            .when(disabled, |d| d.opacity(0.4))
+            .when(!disabled, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| change(this, !on, cx)))
+            })
+            .into_any_element()
+    }
+
+    /// Segmented: equal-width options in a hairline frame.
+    pub(super) fn segmented(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: &str,
+        options: &[(&'static str, &str)],
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Self, &'static str, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        if self.glass() {
+            return quiet::segmented(SharedString::from(format!("segmented-{id}")), label)
+                .debug_selector(move || format!("settings-segmented-{id}"))
+                .children(options.iter().map(|&(option, text)| {
+                    let change = change.clone();
+                    let option_id = SharedString::from(format!("segmented-{id}-{option}"));
+                    quiet::option(option_id, text.to_owned(), value == option)
+                        .debug_selector(move || format!("settings-{id}-{option}"))
+                        .on_click(cx.listener(move |this, _, _, cx| change(this, option, cx)))
+                }))
+                .into_any_element();
+        }
+        div()
+            .id(SharedString::from(format!("segmented-{id}")))
+            .debug_selector(move || format!("settings-segmented-{id}"))
+            .role(Role::RadioGroup)
+            .aria_label(label)
+            .grid()
+            .grid_cols(options.len() as u16)
+            .flex_shrink_0()
+            .gap(px(2.))
+            .rounded_md()
+            .border_1()
+            .border_color(content(0.1))
+            .p(px(2.))
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .children(options.iter().map(|&(option, text)| {
+                let selected = value == option;
+                let change = change.clone();
+                div()
+                    .id(SharedString::from(format!("segmented-{id}-{option}")))
+                    .debug_selector(move || format!("settings-{id}-{option}"))
+                    .role(Role::RadioButton)
+                    .aria_label(text.to_owned())
+                    .aria_selected(selected)
+                    .min_w_0()
+                    .flex()
+                    .justify_center()
+                    .whitespace_nowrap()
+                    .rounded(px(5.))
+                    .px(px(10.))
+                    .py_1()
+                    .cursor_pointer()
+                    .map(|d| {
+                        if selected {
+                            d.bg(content(0.1)).text_color(content(1.))
+                        } else {
+                            d.text_color(content(0.5))
+                                .hover(|s| s.text_color(content(1.)))
+                        }
+                    })
+                    .child(text.to_owned())
+                    .on_click(cx.listener(move |this, _, _, cx| change(this, option, cx)))
+            }))
+            .into_any_element()
+    }
+
+    /// Slider: a 4px track and 12px thumb, then its value, in a 224px row.
+    pub(super) fn slider(
+        &self,
+        kind: SliderKind,
+        display: String,
+        disabled: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (min, max) = kind.range();
+        let value = self.slider_value(kind);
+        let fraction = if max > min {
+            (value.saturating_sub(min)) as f32 / (max - min) as f32
+        } else {
+            0.
+        };
+        let slot = self
+            .slider_tracks
+            .borrow_mut()
+            .entry(kind)
+            .or_default()
+            .clone();
+        if self.glass() {
+            return self.glass_slider(kind, display, disabled, fraction, slot, cx);
+        }
+        div()
+            .w(px(224.))
+            .max_w_full()
+            .flex()
+            .items_center()
+            .gap_3()
+            .when(disabled, |d| d.opacity(0.4))
+            .child(
+                div()
+                    .id(SharedString::from(format!("slider-{}", kind.id())))
+                    .debug_selector(move || format!("settings-slider-{}", kind.id()))
+                    .role(Role::Slider)
+                    .aria_label(kind.label())
+                    .min_w_0()
+                    .flex_1()
+                    .h(px(12.))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .child(slot.layout_probe())
+                    .child(div().w_full().h(px(4.)).rounded_full().bg(content(0.15)))
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(relative(fraction))
+                            .ml(px(-6. + 12. * (0.5 - fraction)))
+                            .size(px(12.))
+                            .rounded_full()
+                            .bg(content(1.)),
+                    )
+                    .when(!disabled, |d| {
+                        d.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.slider_drag = Some(kind);
+                                this.slide(kind, event.position.x, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(40.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(1.))
+                    .child(display),
+            )
+            .into_any_element()
+    }
+    /// The glass Slider: a 6px track filled with the accent up to a 16px
+    /// knob, then its value. Hue paints its own colours instead of a fill.
+    fn glass_slider(
+        &self,
+        kind: SliderKind,
+        display: String,
+        disabled: bool,
+        fraction: f32,
+        slot: AnchorSlot,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hue = matches!(kind, SliderKind::Hue);
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_3()
+            .when(disabled, |d| d.opacity(0.4))
+            .child(
+                div()
+                    .id(SharedString::from(format!("slider-{}", kind.id())))
+                    .debug_selector(move || format!("settings-slider-{}", kind.id()))
+                    .role(Role::Slider)
+                    .aria_label(kind.label())
+                    .w(px(240.))
+                    .max_w_full()
+                    .h(px(16.))
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .child(slot.layout_probe())
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(content(0.1))
+                            .map(|d| {
+                                if hue {
+                                    d.child(hue_track())
+                                } else {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .h_full()
+                                            .w(relative(fraction))
+                                            .rounded_full()
+                                            .bg(accent_color()),
+                                    )
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(relative(fraction))
+                            .ml(px(-8. + 16. * (0.5 - fraction)))
+                            .size(px(16.))
+                            .rounded_full()
+                            .bg(rgb(0xffffff))
+                            .shadow(vec![
+                                gpui::BoxShadow::new(px(0.), px(1.), black(0.5))
+                                    .blur_radius(px(4.)),
+                            ]),
+                    )
+                    .when(!disabled, |d| {
+                        d.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.slider_drag = Some(kind);
+                                this.slide(kind, event.position.x, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(44.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(0.62))
+                    .child(display),
+            )
+            .into_any_element()
+    }
+    pub(super) fn slide(&mut self, kind: SliderKind, x: gpui::Pixels, cx: &mut Context<Self>) {
+        let Some(bounds) = self.slider_tracks.borrow().get(&kind).and_then(|s| s.get()) else {
+            return;
+        };
+        let (min, max) = kind.range();
+        // A range input's thumb travels the track less its own width.
+        let thumb = self.slider_thumb();
+        let travel = (bounds.size.width.as_f32() - thumb).max(1.);
+        let fraction = ((x - bounds.left()).as_f32() - thumb / 2.).clamp(0., travel) / travel;
+        let value = min + ((max - min) as f32 * fraction).round() as u32;
+        if kind.holds_until_release() {
+            if self.slider_value(kind) != value {
+                self.slider_pending = Some((kind, value));
+                cx.notify();
+            }
+        } else if kind.get(&self.prefs) != value {
+            self.update(cx, |p| kind.set(p, value));
+        }
+    }
+
+    /// The position a slider shows: the held one while dragging, else the saved one.
+    pub(super) fn slider_value(&self, kind: SliderKind) -> u32 {
+        match self.slider_pending {
+            Some((pending, value)) if pending == kind => value,
+            _ => kind.get(&self.prefs),
+        }
+    }
+
+    /// The scale the Interface scale slider shows, in percent.
+    pub(super) fn shown_ui_scale(&self) -> u32 {
+        super::preferences::ui_scale_at(self.slider_value(SliderKind::InterfaceScale) as usize)
+    }
+
+    /// Mouse released: the drag ends and a held slider position is saved.
+    pub(super) fn end_slide(&mut self, cx: &mut Context<Self>) {
+        self.slider_drag = None;
+        if let Some((kind, value)) = self.slider_pending.take() {
+            if kind.get(&self.prefs) != value {
+                self.update(cx, |p| kind.set(p, value));
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    /// Select: a bordered trigger opening a listbox popover below it.
+    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    pub(super) fn select(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: &str,
+        options: Vec<(String, SharedString, Option<AnyElement>)>,
+        width: Option<f32>,
+        cx: &mut Context<Self>,
+        change: impl Fn(&mut Self, String, &mut Context<Self>) + Clone + 'static,
+    ) -> AnyElement {
+        let open = self.select_open == Some(id);
+        let slot: AnchorSlot = self
+            .select_anchors
+            .borrow_mut()
+            .entry(id)
+            .or_default()
+            .clone();
+        let selected = options.iter().position(|(v, _, _)| v == value);
+        let mut options = options;
+        let (trigger_label, trigger_icon) = match selected {
+            Some(ix) => match options.get_mut(ix) {
+                Some((_, text, icon)) => (text.clone(), icon.take()),
+                None => (SharedString::from(value.to_owned()), None),
+            },
+            None => (SharedString::from(value.to_owned()), None),
+        };
+        let values: Vec<String> = options.iter().map(|(v, _, _)| v.clone()).collect();
+        let weak = cx.weak_entity();
+        div()
+            .relative()
+            .map(|d| match width {
+                Some(w) => d.w(px(w)),
+                None => d.max_w(px(208.)),
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("select-{id}")))
+                    .debug_selector(move || format!("settings-select-{id}"))
+                    .role(Role::ComboBox)
+                    .aria_label(format!("{label}: {trigger_label}"))
+                    .aria_expanded(open)
+                    .relative()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_1()
+                    .map(|d| {
+                        if self.glass() {
+                            // `.sa-pick`: 28px on a faint wash with a hairline ring.
+                            d.h(px(quiet::CONTROL_HEIGHT))
+                                .pl(px(10.))
+                                .pr(px(8.))
+                                .rounded(px(8.))
+                                .border_color(content(0.06))
+                                .bg(content(0.05))
+                        } else {
+                            d.rounded_md()
+                                .border_color(content(0.1))
+                                .bg(content(0.05))
+                                .px_2()
+                                .py_1()
+                        }
+                    })
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(content(1.))
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(content(0.2)))
+                    .child(slot.probe())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .when_some(trigger_icon, |d, icon| {
+                                d.child(
+                                    div()
+                                        .size_4()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon),
+                                )
+                            })
+                            .child(div().min_w_0().truncate().child(trigger_label)),
+                    )
+                    .child(
+                        icon("chevron-down-hi", 14.)
+                            .text_color(content(0.5))
+                            .when(open, |s| {
+                                s.with_transformation(gpui::Transformation::rotate(
+                                    gpui::percentage(0.5),
+                                ))
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.select_open == Some(id) {
+                            this.select_open = None;
+                        } else {
+                            this.select_open = Some(id);
+                            this.select_active = selected.unwrap_or(0);
+                            window.focus(&this.select_focus, cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                let active = self.select_active;
+                let rows = options
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, (option, text, icon_el))| {
+                        let is_selected = Some(ix) == selected;
+                        let highlighted = ix == active;
+                        let change = change.clone();
+                        div()
+                            .id(SharedString::from(format!("select-{id}-{ix}")))
+                            .debug_selector(move || format!("settings-option-{id}-{ix}"))
+                            .role(Role::ListBoxOption)
+                            .aria_label(text.clone())
+                            .aria_selected(is_selected)
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded_lg()
+                            .px_2()
+                            .py(px(6.))
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(content(1.))
+                            .cursor_pointer()
+                            .map(|d| {
+                                if highlighted || is_selected {
+                                    d.bg(content(0.1))
+                                } else {
+                                    d.hover(|s| s.bg(content(0.05)))
+                                }
+                            })
+                            .when_some(icon_el, |d, icon_el| {
+                                d.child(
+                                    div()
+                                        .size_4()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(icon_el),
+                                )
+                            })
+                            .child(div().min_w_0().flex_1().truncate().child(text))
+                            .when(is_selected, |d| {
+                                d.child(icon("check-hi", 14.).text_color(content(1.)))
+                            })
+                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if this.select_active != ix {
+                                    this.select_active = ix;
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_open = None;
+                                change(this, option.clone(), cx);
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }))
+                    })
+                    .collect::<Vec<_>>();
+                let count = rows.len();
+                let keys_change = change.clone();
+                d.child(
+                    popover(
+                        SharedString::from(format!("select-popover-{id}")),
+                        Anchor::Slot(slot),
+                    )
+                    .side(Side::Bottom)
+                    .align(Align::End)
+                    .width(280.)
+                    .max_height(320.)
+                    .padding(4.)
+                    .on_dismiss(move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.select_open = None;
+                            window.focus(&this.focus, cx);
+                            cx.notify();
+                        });
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("select-list-{id}")))
+                            .role(Role::ListBox)
+                            .aria_label(label)
+                            .track_focus(&self.select_focus)
+                            .flex()
+                            .flex_col()
+                            .on_key_down(cx.listener(
+                                move |this, event: &gpui::KeyDownEvent, window, cx| {
+                                    let key = event.keystroke.key.as_str();
+                                    let last = count.saturating_sub(1);
+                                    match key {
+                                        "down" => {
+                                            this.select_active = (this.select_active + 1).min(last)
+                                        }
+                                        "up" => {
+                                            this.select_active =
+                                                this.select_active.saturating_sub(1)
+                                        }
+                                        "home" => this.select_active = 0,
+                                        "end" => this.select_active = last,
+                                        "enter" | "tab" => {
+                                            if let Some(v) = values.get(this.select_active) {
+                                                keys_change(this, v.clone(), cx);
+                                            }
+                                            this.select_open = None;
+                                            window.focus(&this.focus, cx);
+                                        }
+                                        "escape" => {
+                                            this.select_open = None;
+                                            window.focus(&this.focus, cx);
+                                        }
+                                        _ => return,
+                                    }
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                },
+                            ))
+                            .children(rows),
+                    ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl SettingsView {
+    pub(super) fn project_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let options = self
+            .ctx
+            .projects
+            .iter()
+            .map(|(path, label)| {
+                (
+                    path.clone(),
+                    SharedString::from(label.clone()),
+                    Some(icon("folder", 14.).into_any_element()),
+                )
+            })
+            .collect();
+        let value = self.selected_project.clone();
+        self.select(
+            "settings-project",
+            "Project",
+            &value,
+            options,
+            None,
+            cx,
+            |this, value, cx| {
+                this.selected_project = value;
+                this.refresh(cx);
+            },
+        )
+    }
+    pub(super) fn refresh_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        glass_secondary(id, label, false, self.discovery_loading)
+            .child(icon("refresh-cw", 14.))
+            .child(label)
+            .when(!self.discovery_loading, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+            })
+            .into_any_element()
+    }
+}

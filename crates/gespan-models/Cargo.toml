@@ -1,0 +1,18 @@
+[package]
+name = "gespan-models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dirs.workspace = true
+sha2.workspace = true
+thiserror = { workspace = true }
+ureq = { workspace = true, features = ["tls"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

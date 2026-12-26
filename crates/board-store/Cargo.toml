@@ -1,0 +1,29 @@
+[package]
+name = "gespan-board-store"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+chrono = { workspace = true, features = ["std", "clock"] }
+# Only the legacy upgrade (run while gespan-core adopts an old file) and the
+# test fixture's side connection use rusqlite directly.
+rusqlite = { workspace = true, features = ["bundled", "hooks"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+# The board tables are Toasty models of gespan-core's `gespan` database. The
+# pins match gespan-core's, so both crates share one Toasty.
+toasty = { workspace = true, features = ["sqlite"] }
+toasty-core.workspace = true
+toasty-driver-sqlite.workspace = true
+async-trait.workspace = true
+# `testing` (the tests and the seed example) runs Toasty on a runtime of its
+# own and keeps its database in a temporary directory. The app runs the board
+# on gespan-core's ORM runtime instead.
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

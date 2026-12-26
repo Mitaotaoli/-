@@ -1,0 +1,11471 @@
+mod accounts;
+pub(crate) mod action_runs;
+mod actions;
+mod agents_panel;
+#[cfg(test)]
+mod agents_panel_tests;
+mod app_views;
+mod automation_runs;
+#[cfg(test)]
+mod automation_runs_tests;
+#[cfg(test)]
+mod browser_tabs_tests;
+mod chat_head;
+mod code_review;
+#[cfg(test)]
+mod content_selection_tests;
+mod continue_outside;
+mod file_panes;
+mod first_run;
+#[cfg(test)]
+mod first_run_tests;
+mod flow_runs;
+#[cfg(test)]
+mod flow_view_tests;
+#[cfg(test)]
+mod hidden_flows_tests;
+mod hold;
+mod home;
+#[cfg(test)]
+mod home_tests;
+mod idle_agents;
+#[cfg(test)]
+mod idle_tabs_tests;
+#[cfg(test)]
+mod image_lightbox_tests;
+mod import_sessions;
+mod in_flight;
+mod inbox_ask;
+mod inbox_automations;
+mod launch_placement;
+mod layout;
+mod menu_bar;
+mod mobile_host;
+mod multi_window;
+mod my_tasks;
+#[cfg(test)]
+mod my_tasks_tests;
+#[cfg(test)]
+mod new_worktree_chat_tests;
+mod notifications;
+mod open_in_editor;
+mod orchestration;
+mod orchestrator;
+mod orchestrator_mail;
+pub(crate) mod orchestrator_remote;
+#[cfg(test)]
+mod orchestrator_tests;
+mod orchestrator_tree;
+mod page_head;
+#[cfg(test)]
+mod page_head_tests;
+mod pages;
+pub(crate) use orchestrator_tree::effective_access;
+mod picker_preferences;
+pub(crate) mod pilot_flows;
+mod pilot_panes;
+#[cfg(test)]
+mod pilot_quit_tests;
+pub(crate) mod pilots;
+mod pinned_tabs;
+mod project_removal;
+mod project_settings;
+mod quick_composer;
+mod quick_open;
+mod rail;
+pub(crate) use rail::project_tile;
+#[cfg(test)]
+mod e2e_access;
+#[cfg(test)]
+mod project_colors_tests;
+mod rail_plan;
+mod rails;
+mod remote_projects;
+mod remote_sessions;
+#[cfg(test)]
+mod render_smoke_tests;
+mod report;
+mod review_drafts;
+#[cfg(test)]
+mod review_drafts_tests;
+#[cfg(test)]
+mod run_tabs_tests;
+mod search;
+mod session_filters;
+mod session_folders;
+mod session_groups;
+mod session_loading;
+mod session_preview;
+mod session_shortcuts;
+mod session_worktree;
+mod session_writes;
+mod settings;
+mod shortcuts;
+mod sidebar_list;
+mod sidebar_peek;
+#[cfg(test)]
+mod surface_tests;
+mod tab_menu;
+pub(crate) mod tab_status;
+#[cfg(test)]
+mod tab_status_tests;
+mod terminal_dock;
+mod terminal_panes;
+#[cfg(test)]
+mod thread_links_tests;
+use terminal_panes::terminal_drag_ghost;
+#[cfg(test)]
+mod title_order_tests;
+#[cfg(test)]
+mod title_tab_open_tests;
+mod title_tabs;
+#[cfg(test)]
+mod transcript_find_tests;
+#[cfg(test)]
+mod transfer_tests;
+mod tray;
+pub(crate) use agents_panel::elapsed as running_elapsed;
+pub(crate) use multi_window::WindowSeed;
+pub(crate) use tray::reopen;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+mod window_chrome;
+mod worktrees;
+
+use crate::{
+    conversation::{Conversation, SessionChanged},
+    input,
+    notes::Notes,
+    pane_layout::{Edge, LayoutLeaf, Rect, SplitDir},
+    pane_motion::PaneSlide,
+    pickers::{ProjectPicked, ProjectPicker},
+    popover::{
+        Align, Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
+        menu_popover, popover,
+    },
+    resource_pressure::{ResourceMonitor, StopSession},
+    response_actions::Transfer,
+    right_panel::{PanelEvent, RightPanel},
+    runtime::{Database, locked},
+    session_mark::{SessionMark, State as MarkState},
+    terminal::{Terminal, TerminalEvent},
+    theme::*,
+    usage_footer::UsageFooter,
+    workspace::{AppView, DockSide, TitleTab, VisitHistory, Workspace, project_name},
+};
+use gespan_core::{provider::Kind, remote::default_connections, store::Session};
+use gpui::{
+    AnyElement, App, Bounds, BoxShadow, ClipboardItem, Context, CursorStyle, DispatchPhase, Entity,
+    FocusHandle, Focusable, FontWeight, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Point, Role, ScrollHandle, SharedString,
+    StyleRefinement, Subscription, Window, WindowControlArea, actions, canvas, div, prelude::*, px,
+    rgb, rgba,
+};
+use session_groups::local_reminder_label;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+actions!(
+    workspace,
+    [
+        NewCodex,
+        NewClaude,
+        NewWindow,
+        OpenProject,
+        SwitchProject,
+        CloseTab,
+        CloseAllTabs,
+        ArchiveSession,
+        VisitBack,
+        VisitForward,
+        DismissMenu,
+        NextTab,
+        PreviousTab,
+        ToggleSidebar,
+        FocusSearch,
+        SearchFiles,
+        FocusNext,
+        FocusPrevious,
+        CloseOtherTabs,
+        PreviousSession,
+        NextSession,
+        PreviousSessionInTab,
+        NextSessionInTab,
+        PreviousProject,
+        NextProject,
+        MoveProjectBack,
+        MoveProjectForward,
+        SwitchModel,
+        ToggleRightPanel,
+        SplitRight,
+        SplitDown,
+        FocusPaneLeft,
+        FocusPaneRight,
+        FocusPaneUp,
+        FocusPaneDown,
+        ToggleTerminal,
+        NewTerminal,
+        SplitTerminal,
+        ToggleWorkspaceStyle,
+        OpenSettings,
+        GoToFile,
+        OpenCommandPalette,
+        ToggleHold,
+        HoldFromMenu,
+        OpenInbox,
+        OpenNotes,
+        CheckForUpdates,
+        MinimizeWindow,
+        ZoomWindow,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
+        Reload,
+        SidebarAppearance,
+        About
+    ]
+);
+
+#[derive(Clone, Copy)]
+enum ChromeKind {
+    Sidebar,
+    Tabs,
+}
+struct Chrome {
+    owner: crate::owner::Owner<Shell>,
+    kind: ChromeKind,
+    renders: usize,
+}
+impl Render for Chrome {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let kind = self.kind;
+        self.owner
+            .update(cx, |shell, cx| match kind {
+                ChromeKind::Sidebar => shell.sidebar(cx),
+                ChromeKind::Tabs => shell.page_head(cx),
+            })
+            .unwrap_or_else(|| div().into_any())
+    }
+}
+
+/// `Tab: Activate 1–8` with the slot, or `Tab: Activate Last` with -1.
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(namespace = workspace, no_json)]
+pub(crate) struct ActivateTab(pub isize);
+
+/// The workspace's keys, after TitleBar/App's `tabCommand` and the settings
+/// keybinding table: tabs, history, sessions, projects and the sidebar.
+pub(crate) fn bind_keys(cx: &mut App) {
+    session_groups::bind(cx);
+    session_folders::bind(cx);
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    // Scoped to the shell, so the focused composer, menus and pickers outrank
+    // these: GPUI ranks an unscoped binding above every context.
+    let context = Some("Workspace");
+    cx.bind_keys([
+        KeyBinding::new(&format!("{modifier}-n"), NewCodex, context),
+        KeyBinding::new(&format!("{modifier}-shift-h"), ToggleHold, context),
+        KeyBinding::new(&format!("{modifier}-t"), NewCodex, context),
+        // The one place that decides who owns this chord.
+        KeyBinding::new(&format!("{modifier}-shift-n"), NewWindow, context),
+        // The rail's project switcher; Open Project lives in it as Add project.
+        KeyBinding::new(&format!("{modifier}-o"), SwitchProject, context),
+        KeyBinding::new(&format!("{modifier}-p"), GoToFile, context),
+        KeyBinding::new(&format!("{modifier}-shift-p"), OpenCommandPalette, context),
+        KeyBinding::new(&format!("{modifier}-,"), OpenSettings, context),
+        KeyBinding::new(&format!("{modifier}-w"), CloseTab, context),
+        KeyBinding::new(&format!("{modifier}-shift-w"), CloseAllTabs, context),
+        KeyBinding::new(
+            &format!("{modifier}-shift-a"),
+            ArchiveSession,
+            Some("Session > (Composer || TranscriptSelection) && !CodeEditor && !Completion && !PopoverMenu && !Prompt"),
+        ),
+        KeyBinding::new(&format!("{modifier}-["), VisitBack, context),
+        KeyBinding::new(&format!("{modifier}-]"), VisitForward, context),
+        KeyBinding::new("escape", DismissMenu, context),
+        KeyBinding::new(&format!("{modifier}-b"), ToggleSidebar, context),
+        KeyBinding::new(&format!("{modifier}-k"), FocusSearch, context),
+        // Inside Settings, Find searches the settings.
+        KeyBinding::new(
+            &format!("{modifier}-f"),
+            crate::settings::FocusSettingsSearch,
+            Some("SettingsView"),
+        ),
+        KeyBinding::new(&format!("{modifier}-shift-f"), SearchFiles, context),
+        KeyBinding::new(&format!("{modifier}-alt-t"), CloseOtherTabs, context),
+        KeyBinding::new(&format!("{modifier}-shift-]"), NextTab, context),
+        KeyBinding::new(&format!("{modifier}-}}"), NextTab, context),
+        KeyBinding::new(&format!("{modifier}-shift-["), PreviousTab, context),
+        KeyBinding::new(&format!("{modifier}-{{"), PreviousTab, context),
+        KeyBinding::new(&format!("{modifier}-1"), ActivateTab(0), context),
+        KeyBinding::new(&format!("{modifier}-2"), ActivateTab(1), context),
+        KeyBinding::new(&format!("{modifier}-3"), ActivateTab(2), context),
+        KeyBinding::new(&format!("{modifier}-4"), ActivateTab(3), context),
+        KeyBinding::new(&format!("{modifier}-5"), ActivateTab(4), context),
+        KeyBinding::new(&format!("{modifier}-6"), ActivateTab(5), context),
+        KeyBinding::new(&format!("{modifier}-7"), ActivateTab(6), context),
+        KeyBinding::new(&format!("{modifier}-8"), ActivateTab(7), context),
+        KeyBinding::new(&format!("{modifier}-9"), ActivateTab(-1), context),
+        KeyBinding::new(&format!("{modifier}-shift-up"), PreviousSession, context),
+        KeyBinding::new(&format!("{modifier}-shift-down"), NextSession, context),
+        KeyBinding::new(&format!("{modifier}-up"), PreviousSessionInTab, context),
+        KeyBinding::new(&format!("{modifier}-down"), NextSessionInTab, context),
+        KeyBinding::new(&format!("{modifier}-shift-left"), PreviousProject, context),
+        KeyBinding::new(&format!("{modifier}-shift-right"), NextProject, context),
+        KeyBinding::new(&format!("{modifier}-alt-shift-left"), MoveProjectBack, context),
+        KeyBinding::new(&format!("{modifier}-alt-shift-right"), MoveProjectForward, context),
+        KeyBinding::new(&format!("{modifier}-."), SwitchModel, context),
+        KeyBinding::new(&format!("{modifier}-shift-b"), ToggleRightPanel, context),
+        KeyBinding::new(&format!("{modifier}-d"), SplitRight, context),
+        KeyBinding::new(&format!("{modifier}-j"), ToggleTerminal, context),
+        KeyBinding::new(&format!("{modifier}-shift-j"), SplitTerminal, context),
+        KeyBinding::new(&format!("{modifier}-`"), NewTerminal, context),
+        // Switch the Focused layout between its rounded and boxy workspace.
+        KeyBinding::new(&format!("{modifier}-alt-l"), ToggleWorkspaceStyle, context),
+        KeyBinding::new(&format!("{modifier}-shift-d"), SplitDown, context),
+        KeyBinding::new(&format!("{modifier}-="), ZoomIn, context),
+        KeyBinding::new(&format!("{modifier}-+"), ZoomIn, context),
+        KeyBinding::new(&format!("{modifier}--"), ZoomOut, context),
+        KeyBinding::new(&format!("{modifier}-0"), ResetZoom, context),
+        KeyBinding::new(&format!("{modifier}-shift-r"), Reload, context),
+        KeyBinding::new(&format!("{modifier}-alt-left"), FocusPaneLeft, context),
+        KeyBinding::new(&format!("{modifier}-alt-right"), FocusPaneRight, context),
+        KeyBinding::new(&format!("{modifier}-alt-up"), FocusPaneUp, context),
+        KeyBinding::new(&format!("{modifier}-alt-down"), FocusPaneDown, context),
+        KeyBinding::new("ctrl-tab", NextTab, context),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, context),
+        KeyBinding::new("tab", FocusNext, context),
+        KeyBinding::new("shift-tab", FocusPrevious, context),
+    ]);
+}
+
+/// Windows has no caption of its own (`appears_transparent`), so the app
+/// draws the window controls. Test windows keep the captionless geometry
+/// that Linux tests get from server decorations.
+#[cfg(target_os = "windows")]
+const WINDOWS_CONTROLS: bool = cfg!(not(test));
+/// How often idle title tabs are looked for after launch.
+const IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+pub(crate) fn client_controls_width(window: &Window) -> f32 {
+    #[cfg(target_os = "linux")]
+    if !window.is_fullscreen()
+        && matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        )
+    {
+        return window_chrome::CONTROLS_WIDTH;
+    }
+    #[cfg(target_os = "windows")]
+    if WINDOWS_CONTROLS && !window.is_fullscreen() {
+        return window_chrome::CONTROLS_WIDTH;
+    }
+    let _ = window;
+    0.
+}
+
+/// macOS must receive button clicks as app content. Only blank titlebar
+/// regions initiate native dragging or the system double-click action.
+/// Client-decorated Linux windows also need explicit native drag requests.
+/// Windows hit-tests the drag area as the caption, which drags, snaps and
+/// maximizes on double-click natively.
+pub(crate) fn titlebar_drag_area() -> gpui::Div {
+    let bounds = AnchorSlot::default();
+    div()
+        .relative()
+        .h_full()
+        .child(bounds.probe())
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            if (cfg!(target_os = "macos")
+                || (cfg!(target_os = "linux")
+                    && matches!(
+                        window.window_decorations(),
+                        gpui::Decorations::Client { .. }
+                    )))
+                && bounds.get().is_some_and(|b| b.contains(&event.position))
+            {
+                // Check the measured spacer as well as GPUI's cached hit test:
+                // native gestures must never start over a neighboring control.
+                cx.stop_propagation();
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                } else if event.click_count == 1 {
+                    window.start_window_move();
+                }
+            }
+        })
+}
+
+/// The next or previous item, wrapping; from
+/// outside the list, the first or last.
+fn adjacent<T: PartialEq + Clone>(items: &[T], current: Option<&T>, step: isize) -> Option<T> {
+    if items.is_empty() {
+        return None;
+    }
+    let len = items.len() as isize;
+    match current.and_then(|c| items.iter().position(|item| item == c)) {
+        Some(ix) => Some(items[(ix as isize + step.signum()).rem_euclid(len) as usize].clone()),
+        None if step < 0 => items.last().cloned(),
+        None => items.first().cloned(),
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum MenuTarget {
+    Tab(i64),
+    PilotTab(TitleTab),
+    AppTab(app_views::AppView),
+    Session(i64),
+    Folder(String),
+    /// An automatic folder such as Automation runs, by its `fixed:` id.
+    FixedFolder(String),
+    /// The sidebar project header's menu.
+    Header,
+    SessionFilter,
+    /// A project's actions.
+    Project {
+        path: String,
+    },
+    /// ProjectTerminalDock's Move Terminal menu.
+    TerminalDock,
+    /// A dock terminal tab's context menu.
+    TerminalTab(usize),
+    /// The footer chip's list of terminals running a process.
+    RunningTerminals,
+    /// The footer Actions button's list of saved commands.
+    Actions,
+    /// The title bar corner's Open in editor menu, for this folder.
+    OpenInEditor(String),
+    /// A session's Continue outside panel, opened from under its composer.
+    ContinueOutside(i64),
+    /// The Inbox row's right-click menu in the sidebar.
+    InboxNav,
+}
+pub(crate) struct ShellMenu {
+    pub(crate) target: MenuTarget,
+    anchor: Anchor,
+    menu: Entity<Menu>,
+    _events: Vec<Subscription>,
+}
+/// The gap the traffic lights take in the title bar (`w-[78px]`, or `w-2.5`
+/// where the window has none, as in macOS fullscreen).
+const TRAFFIC_LIGHTS: f32 = if cfg!(target_os = "macos") { 78. } else { 10. };
+const NO_TRAFFIC_LIGHTS: f32 = 10.;
+const CORNER_CONTROL_GAP: f32 = 4.;
+/// The narrowest Pilot panel that names its selected tab beside the icon.
+const PILOT_TAB_LABEL_MIN_WIDTH: f32 = 312.;
+const CORNER_BUTTONS_WIDTH: f32 = 48. + 2. * CORNER_CONTROL_GAP;
+// The title bar's labels, with their shortcuts.
+const TOGGLE_SIDEBAR_LABEL: &str = if cfg!(target_os = "macos") {
+    "Toggle Sidebar (⌘B)"
+} else {
+    "Toggle Sidebar (Ctrl+B)"
+};
+const BACK_LABEL: &str = if cfg!(target_os = "macos") {
+    "Back (⌘[)"
+} else {
+    "Back (Ctrl+[)"
+};
+const FORWARD_LABEL: &str = if cfg!(target_os = "macos") {
+    "Forward (⌘])"
+} else {
+    "Forward (Ctrl+])"
+};
+const TOGGLE_RIGHT_PANEL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Toggle right sidebar (⌘⇧B)"
+} else {
+    "Toggle right sidebar (Ctrl+Shift+B)"
+};
+const TOGGLE_RIGHT_PANEL_DOT_LABEL: &str = if cfg!(target_os = "macos") {
+    "Toggle right sidebar (⌘⇧B, uncommitted changes)"
+} else {
+    "Toggle right sidebar (Ctrl+Shift+B, uncommitted changes)"
+};
+const MOD: &str = if cfg!(target_os = "macos") {
+    "⌘"
+} else {
+    "Ctrl+"
+};
+const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else if cfg!(target_os = "windows") {
+    "Reveal in File Explorer"
+} else {
+    "Open Containing Folder"
+};
+
+/// What a pane drop carries: a split pane by its header, a file pane, a
+/// sidebar session or a dock terminal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum DragSource {
+    Pane(i64),
+    Review(i64),
+    Session(i64),
+    /// A dock terminal pulled off the dock's strip; it has no pane yet.
+    DockTerminal(usize),
+}
+impl DragSource {
+    fn session(self) -> i64 {
+        match self {
+            DragSource::Pane(id) | DragSource::Review(id) | DragSource::Session(id) => id,
+            DragSource::DockTerminal(_) => i64::MIN,
+        }
+    }
+}
+/// A pane drag, and the external drops from the title bar and sidebar.
+struct PaneDrag {
+    source: DragSource,
+    start: Point<Pixels>,
+    position: Point<Pixels>,
+    active: bool,
+    over: Option<(i64, Edge)>,
+}
+struct SashDrag {
+    tab: i64,
+    path: Vec<usize>,
+    index: usize,
+    dir: SplitDir,
+    group: Rect,
+    /// Resting on a snap spot: the sash lights up in the accent.
+    snapped: bool,
+}
+/// How close, in pixels, a dragged sash must come to a snap spot to take it.
+const SASH_SNAP_PX: f32 = 12.;
+/// Something the user resizes by dragging its edge.
+#[derive(Clone, PartialEq)]
+enum ResizeTarget {
+    Sidebar,
+    RightPanel,
+    Dock(String),
+    /// A pane sash, with its group's length in pixels.
+    Sash {
+        tab: i64,
+        path: Vec<usize>,
+        index: usize,
+        span: f32,
+    },
+}
+/// A pane split into the tree pushes in from its edge while its neighbours
+/// follow; a closed pane's neighbours grow back over its room.
+struct PaneMotion {
+    tab: i64,
+    from: HashMap<i64, Rect>,
+    entering: HashMap<i64, Edge>,
+    /// Closed panes riding their edge out: the old leaf, its edge and the
+    /// collapsed rect it ends at.
+    leaving: Vec<(LayoutLeaf, Edge, Rect)>,
+    /// The split header grows as a lone pane gains a neighbour, and shrinks
+    /// as the split closes back to one pane.
+    header: Option<bool>,
+    slide: PaneSlide,
+}
+/// useAnimatedReorder: `--motion-reorder-duration` with `--motion-ease-out`.
+const REORDER_DURATION: f32 = 0.16;
+/// A tab easing from one horizontal offset to another.
+#[derive(Clone, Copy)]
+struct TabShift {
+    from: f32,
+    to: f32,
+    start: std::time::Instant,
+}
+impl TabShift {
+    fn at(&self, now: std::time::Instant) -> (f32, bool) {
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / REORDER_DURATION;
+        if t >= 1. {
+            return (self.to, true);
+        }
+        let eased = crate::reveal::bezier(t, 0.22, 1., 0.36, 1.);
+        (self.from + (self.to - self.from) * eased, false)
+    }
+}
+/// Below this a chat column stops being comfortable to read.
+const MIN_CHAT_WIDTH: f32 = 420.;
+
+struct SessionPreview {
+    id: i64,
+    data: Option<gespan_core::store::SessionPreviewData>,
+    anchor: AnchorSlot,
+    surface: AnchorSlot,
+}
+
+#[expect(clippy::struct_excessive_bools, reason = "older than the limit")]
+pub(crate) struct Shell {
+    pilots: Option<Entity<crate::pilots::Pilots>>,
+    quick_open: Option<quick_open::Open>,
+    report: report::ReportState,
+    image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
+    /// Where agents' `sessions` tools reach this window.
+    orchestrator_bridge: Option<gespan_core::orchestrator::bridge::Server>,
+    /// What git and the transcripts say about each session, for rosters.
+    session_facts: HashMap<i64, orchestrator::Facts>,
+    /// Sessions whose facts are being read.
+    facts_pending: HashSet<i64>,
+    /// Which session started which (`sessions_start`), loaded at start.
+    session_tree: gespan_core::orchestrator::tree::Tree,
+    /// Children started but whose first turn hasn't ended: live already.
+    launching: HashSet<i64>,
+    /// Each caller's `sessions_start` calls still being answered.
+    starting: HashMap<i64, usize>,
+    /// The turn ends each session's parent was already told about.
+    seen_turn_ends: HashMap<i64, u64>,
+    /// Children whose wait on the user was already reported.
+    waiting_reported: HashSet<i64>,
+    /// Sessions whose mail is being delivered.
+    mail_flushing: HashSet<i64>,
+    /// Sessions stopped by `sessions_cancel` or the sidebar: they take no
+    /// mail until the user sends them something.
+    cancelled: HashSet<i64>,
+    /// How many hops from a user's own turn each session's current turn is.
+    turn_hops: HashMap<i64, u8>,
+    /// The typed turns each session had when last looked at.
+    seen_typed: HashMap<i64, u64>,
+    /// Mail held for each session until the user lets it through.
+    held_mail: HashMap<i64, usize>,
+    /// `sessions_wait` calls still waiting.
+    mail_waiters: Vec<orchestrator_mail::Waiter>,
+    /// How a herdr machine is reached for `sessions_*` calls.
+    remote_for: orchestrator_remote::RemoteFor,
+    /// Remote agents started from here, by their id.
+    remote_started: HashMap<i64, orchestrator_remote::Peer>,
+    mobile: mobile_host::Mobile,
+    orchestrations: HashMap<i64, orchestration::Live>,
+    control_bridge: Option<gespan_core::pilot::bridge::Server>,
+    /// Each lead's last orchestration, whose agents hang under it in the sidebar.
+    orchestration_summaries: HashMap<i64, gespan_core::orchestration::Summary>,
+    /// Sessions another session started (`sessions_start`, or a desktop
+    /// app launch), by the session that started them.
+    started_by: HashMap<i64, i64>,
+    usage_footer: Entity<UsageFooter>,
+    /// The footer's high-usage chip and its running-work dialog.
+    resources: Entity<ResourceMonitor>,
+    sidebar_frame: Entity<Chrome>,
+    sidebar_list: sidebar_list::SidebarList,
+    sidebar_slide: Option<PaneSlide>,
+    sidebar_fraction: f32,
+    /// Settings' own nav collapse, apart from the project sidebar's saved
+    /// state; every visit to Settings starts with it open.
+    settings_nav_visible: bool,
+    /// The collapsed inset sidebar peeking out over the workspace.
+    sidebar_peek: Option<sidebar_peek::SidebarPeek>,
+    peek_animating: bool,
+    peek_close: Option<gpui::Task<()>>,
+    peek_toggle_bounds: AnchorSlot,
+    /// The page header's More button, which its menu hangs from.
+    page_head_more: AnchorSlot,
+    /// useTrafficLightsVisible: fullscreen hides the native buttons, so the
+    /// title bar takes their room back.
+    fullscreen: bool,
+    /// `client_controls_width` as of this render: the room client-drawn
+    /// window controls take at the window's top-right corner.
+    window_controls: f32,
+    /// The narrowest right panel whose header holds the corner's tools
+    /// beside client-drawn window controls.
+    right_panel_min: f32,
+    #[cfg(target_os = "linux")]
+    client_decorations: bool,
+    tabs_frame: Entity<Chrome>,
+    store: Database,
+    remote: Arc<gespan_core::remote::Connections>,
+    remote_project_picker: Option<remote_projects::Open>,
+    remote_refreshing: bool,
+    remote_marks: HashMap<i64, (bool, bool)>,
+    _remote_clock: gpui::Task<()>,
+    sessions: HashMap<i64, Entity<Conversation>>,
+    /// Each live chat's subscriptions, dropped with the chat when it is released.
+    session_observations: HashMap<i64, Vec<Subscription>>,
+    /// Sessions whose split pane closed. Once off screen and blank, their
+    /// live chat is released and only the summary stays (see
+    /// `release_closed_panes`), so splitting and closing doesn't grow memory.
+    closed_panes: HashSet<i64>,
+    /// Lightweight history index; only opened or previewed chats own GPUI entities.
+    session_summaries: HashMap<i64, Session>,
+    draft_sessions: HashSet<i64>,
+    history_recency: HashMap<i64, u64>,
+    history_clock: u64,
+    session_marks: HashMap<i64, Entity<SessionMark>>,
+    tab_marks: HashMap<i64, Entity<SessionMark>>,
+    /// The Machines section's agent marks, by machine id and terminal id.
+    machine_marks: HashMap<(String, String), Entity<SessionMark>>,
+    /// The sidebar's Agents panel is open above its footer.
+    agents_open: bool,
+    /// Repaints the open Agents panel's running times once a second.
+    agents_tick: Option<gpui::Task<()>>,
+    agents_scroll: ScrollHandle,
+    busy_sessions: HashSet<i64>,
+    hold: hold::HoldCoordinator,
+    /// Held per Settings → Keep screen awake; released on drop at quit.
+    keep_awake: gespan_keep_awake::KeepAwake,
+    notification_state: notifications::State,
+    quick: crate::quick_composer::Controller,
+    unseen_finished: HashSet<i64>,
+    archiving: HashSet<i64>,
+    archive_shortcut_held: bool,
+    /// Editors offered by a project's "Open in editor"; `None` while scanning.
+    external_editors: Option<Vec<gespan_core::external_editor::ExternalEditor>>,
+    groups: HashMap<String, gespan_core::session_groups::Groups>,
+    reminders: Vec<gespan_core::store::Reminder>,
+    renaming: Option<session_groups::Renaming>,
+    link_dialog: Option<session_groups::LinkDialog>,
+    tickets: Arc<dyn crate::tickets::TicketBackend>,
+    /// Trackers with saved credentials; `None` until the first off-thread read.
+    connected_trackers: Option<HashSet<gespan_core::tickets::Tracker>>,
+    /// Sessions whose last ticket read found the tracker disconnected.
+    stale_tickets: HashSet<i64>,
+    /// The newest ticket request per session: (sequence, tracker, key). An older
+    /// reply is dropped, so a relink or a manual refresh is never swallowed.
+    ticket_requests: HashMap<i64, (u64, gespan_core::tickets::Tracker, String)>,
+    /// The board store the session menu reads the ticket status setting from.
+    board_service: crate::board::turns::CachedService,
+    ticket_sequence: u64,
+    /// New-session composers holding only the ticket key until its title arrives.
+    ticket_drafts: HashMap<i64, String>,
+    action_dialog: Option<actions::ActionDialog>,
+    /// A short note about an action, such as where it was saved.
+    action_notice: Option<SharedString>,
+    /// First-run setup, while it shows.
+    setup: Option<first_run::SetupOverlay>,
+    /// The folder this window was launched from, setup's first suggestion.
+    setup_launch: String,
+    /// Counts notes shown, so only the latest one's timer clears it.
+    action_notice_seq: u64,
+    actions_anchor: AnchorSlot,
+    editor_anchor: AnchorSlot,
+    editor_menu: open_in_editor::EditorMenu,
+    /// A composer asked for its Continue outside panel, opened next render.
+    pending_continue: Option<(i64, AnchorSlot)>,
+    terminal_app: continue_outside::OpenTerminalApp,
+    /// The dock terminal each action last ran in, by project and action id.
+    action_terminals: HashMap<(String, String), gpui::WeakEntity<Terminal>>,
+    /// The footer's actions, as last detected.
+    action_listing: Option<actions::ActionListing>,
+    /// Long Actions menu sections the open menu shows expanded.
+    action_sections: HashSet<String>,
+    deleting: HashSet<i64>,
+    /// A removal prompt or its worktree lookup is under way.
+    removal_prompt: bool,
+    worktree_cleanups: HashMap<i64, session_worktree::WorktreeCleanup>,
+    group_writes: Option<gpui::Task<()>>,
+    selected_sessions: HashSet<i64>,
+    selection_anchor: Option<i64>,
+    context_selection: bool,
+    sidebar_target: Option<session_groups::RenameTarget>,
+    session_row_bounds: HashMap<i64, AnchorSlot>,
+    folder_bounds: HashMap<String, AnchorSlot>,
+    sidebar_drop: Option<session_groups::ListDrop>,
+    folder_drag: Option<session_groups::FolderDrag>,
+    skip_folder_click: bool,
+    filter_anchor: AnchorSlot,
+    folder_picker: Option<session_folders::Open>,
+    pending_folder: Option<(i64, AnchorSlot)>,
+    _session_clock: gpui::Task<()>,
+    /// Closes idle title tabs at launch and every `IDLE_CHECK` after.
+    idle_clock: Option<gpui::Task<()>>,
+    notes: Option<Entity<Notes>>,
+    /// The sidebar's Notes count; `None` until the store has answered.
+    inbox: Option<Entity<crate::inbox::Inbox>>,
+    automations: Option<Entity<crate::automations::Automations>>,
+    flows: Option<Entity<crate::flows::FlowsView>>,
+    board: Option<Entity<crate::board::BoardView>>,
+    home: Option<Entity<crate::home::Home>>,
+    my_tasks: Option<Entity<crate::my_tasks::MyTasks>>,
+    /// When each open task was first seen, by key, in milliseconds.
+    /// Each open task as kept in the database, with the time Gespan first
+    /// saw it waiting.
+    my_task_records: HashMap<String, gespan_core::tasks::TaskRecord>,
+    /// Turns of history each task shows, once the user loaded more.
+    my_task_turns: HashMap<String, usize>,
+    my_tasks_events: Option<Subscription>,
+    /// Tasks answered from the page whose source has not caught up yet.
+    my_task_sent: HashSet<String>,
+    /// Leaves and submits draft reviews; `None` uses the real forges.
+    draft_forge: Option<review_drafts::DraftForge>,
+    /// The last Flow approvals read, for a tick whose store is busy.
+    my_task_flows: Vec<crate::my_tasks::TaskItem>,
+    /// The decision log's proposals and flags, as last read off the UI thread.
+    my_task_decisions: Vec<crate::my_tasks::TaskItem>,
+    decision_tasks_loading: bool,
+    /// Another read was asked for while one ran.
+    decision_tasks_again: bool,
+    active_app_view: Option<app_views::AppView>,
+    app_view_events: Vec<Subscription>,
+    automation_state: automation_runs::State,
+    flows_state: flow_runs::State,
+    settings: Option<Entity<crate::settings::SettingsView>>,
+    settings_events: Option<Subscription>,
+    settings_overlay_watch: Option<Subscription>,
+    app_search: Option<search::Open>,
+    saved_search: Option<(String, gespan_core::search::Scope)>,
+    order: Vec<i64>,
+    pub(crate) workspace: Workspace,
+    focus: FocusHandle,
+    sidebar_focus: FocusHandle,
+    session_hover: Option<i64>,
+    session_preview: Option<SessionPreview>,
+    preview_close: Option<gpui::Task<()>>,
+    preview_open: Option<gpui::Task<()>>,
+    sidebar_last_scroll: Option<std::time::Instant>,
+    window_observed: bool,
+    shortcuts: Option<shortcuts::Shortcuts>,
+    window_active: bool,
+    window_glass: Option<bool>,
+    window_blur: Option<crate::window_blur::Applied>,
+    /// The project whose colors were last painted; leaving it blends colors.
+    theme_project: Option<String>,
+    quit_prompted: bool,
+    /// The running-chats list last written to the store.
+    in_flight_written: Option<Vec<i64>>,
+    menu_bar: menu_bar::MenuBar,
+    pub(crate) menu: Option<ShellMenu>,
+    background_dialog: Option<project_settings::OpenBackground>,
+    import_sessions: import_sessions::ImportSessions,
+    backgrounds: HashMap<i64, Entity<crate::project_background::ProjectBackground>>,
+    /// The last active chat and whether it drew a background, so arriving
+    /// from one without fades the next one in.
+    backdrop: Option<(i64, bool)>,
+    background_card: AnchorSlot,
+    project_anchor: AnchorSlot,
+    /// The switcher's "…" button, which opens the project menu.
+    history: VisitHistory,
+    /// User navigation invalidates pending requests that would otherwise
+    /// focus a new session in a tab or project the user has already left.
+    navigation_revision: u64,
+    pending_project_blanks: HashSet<String>,
+    new_tab_task: Option<gpui::Task<()>>,
+    worktree_focus: HashMap<String, crate::worktree_switcher::WorktreeFocus>,
+    session_worktrees: HashMap<i64, Option<String>>,
+    sidebar_hidden_sessions: HashSet<i64>,
+    worktree_returns: HashMap<(String, String), i64>,
+    error: Option<String>,
+    resize: Option<(Pixels, f32)>,
+    pub(crate) git: Entity<crate::git_status::ProjectGit>,
+    pub(crate) right_panel: Option<Entity<RightPanel>>,
+    right_resize: Option<(Pixels, f32)>,
+    /// Either right-panel handle is hovered; both of its hairlines light up.
+    right_resize_hovered: bool,
+    right_slide: Option<PaneSlide>,
+    reviews: HashMap<i64, Entity<crate::review::ReviewPane>>,
+    /// A review sliding in or out: its session and pane.
+    review_slide: Option<(i64, PaneSlide, Entity<crate::review::ReviewPane>)>,
+    /// A session review card's Review, opened beside its pane next frame.
+    pending_review: Option<(i64, crate::review::ReviewTab)>,
+    /// An agent's first tab in the thread the user is looking at, to show
+    /// beside it without taking the keys from where they are.
+    pending_browser: Option<(i64, crate::review::ReviewTab)>,
+    /// User tabs opened from a thread's link (and the link), waiting to show
+    /// beside their thread; one whose thread has no pane by then is closed
+    /// and its link goes to the system browser.
+    pending_links: Vec<(i64, crate::review::ReviewTab, String)>,
+    /// Links of a thread the in-app browser is opening (the first can wait
+    /// for the browser to start): a repeat click on one opens no second tab.
+    opening_links: HashSet<(i64, String)>,
+    /// The review panes this frame draws; the others' browser tabs stop.
+    drawn_reviews: Vec<gpui::EntityId>,
+    pending_composer_focus: Option<i64>,
+    review_focused: bool,
+    review_drag: bool,
+    split_bounds: HashMap<i64, AnchorSlot>,
+    pane_bounds: AnchorSlot,
+    /// The visible Pilot's view, a drop target for tabs and panes.
+    pilot_bounds: AnchorSlot,
+    pane_drag: Option<PaneDrag>,
+    pane_sash: Option<SashDrag>,
+    pane_motion: Option<PaneMotion>,
+    skip_session_click: bool,
+    /// Live terminals of each project's dock, in the dock's tab order.
+    terminals: HashMap<String, Vec<Entity<Terminal>>>,
+    /// Live shells of `workspace.terminal_panes`, spawned when first shown.
+    terminal_pane_views: HashMap<i64, Entity<Terminal>>,
+    /// A project's dock sliding open (toward 1) or shut (toward 0).
+    dock_slide: Option<(String, PaneSlide)>,
+    dock_resize: Option<(f32, f32)>,
+    dock_hover: Option<usize>,
+    /// Tab animations for the dock's terminals, with each tab's last title.
+    dock_tab_motion: crate::tab_motion::TabMotion<gpui::EntityId, SharedString>,
+    dock_drag: Option<terminal_dock::DockTabDrag>,
+    /// The right panel's drawn width this frame, 0 while it is hidden.
+    right_drawn: f32,
+    /// Classic: the corner tab opening out and the one folding away.
+    dock_shifts: HashMap<gpui::EntityId, TabShift>,
+    dock_skip_click: bool,
+    dock_tab_scroll: ScrollHandle,
+    move_terminal_anchor: AnchorSlot,
+    terminal_chip_anchor: AnchorSlot,
+    live_mark: Option<Entity<terminal_dock::LiveMark>>,
+    /// The sidebar collapsed itself to make room; it returns with the room.
+    sidebar_auto_hidden: bool,
+    /// The room the sidebar was last fitted to; a change refits it.
+    sidebar_fitted_room: Option<i32>,
+    viewport_width: f32,
+    viewport_height: f32,
+    observations: Vec<Subscription>,
+    generation: Arc<AtomicU64>,
+    latest_state: Arc<Mutex<String>>,
+    /// A further window, which leaves app-wide work to the first one.
+    pub(crate) secondary: bool,
+    /// This shell in `crate::windows`.
+    window_key: gpui::EntityId,
+    /// A pending re-read of sessions other windows changed.
+    session_sync: Option<gpui::Task<()>>,
+    pub(crate) render_passes: usize,
+}
+impl Shell {
+    #[cfg(test)]
+    pub(crate) fn new(
+        store: Database,
+        summaries: Vec<Session>,
+        cwd: String,
+        saved: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let paths = summaries
+            .iter()
+            .map(|s| (s.id, s.cwd.clone()))
+            .collect::<Vec<_>>();
+        let workspace = Workspace::restore(saved.as_deref(), &paths, &cwd);
+        let mut projects = workspace.projects;
+        if !projects.contains(&workspace.project) {
+            projects.push(workspace.project);
+        }
+        let metadata = locked(&store)
+            .map(|db| db.session_sidebar_metadata(&projects))
+            .unwrap_or_default();
+        Self::new_with_metadata(store, summaries, cwd, saved, metadata, cx)
+    }
+    pub(crate) fn new_with_metadata(
+        store: Database,
+        summaries: Vec<Session>,
+        cwd: String,
+        saved: Option<String>,
+        sidebar_metadata: gespan_core::store::SessionSidebarMetadata,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(store, summaries, cwd, saved, sidebar_metadata, None, cx)
+    }
+    /// `shared_remote` makes a further window: it shares the first window's
+    /// connections and leaves app-wide work (see `crate::windows`) to it.
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    pub(crate) fn build(
+        store: Database,
+        summaries: Vec<Session>,
+        cwd: String,
+        saved: Option<String>,
+        sidebar_metadata: gespan_core::store::SessionSidebarMetadata,
+        shared_remote: Option<Arc<gespan_core::remote::Connections>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let secondary = shared_remote.is_some();
+        if !secondary {
+            crate::windows::start(cx);
+        }
+        crate::accounts::install(store.clone(), cx);
+        let remote_dir = locked(&store)
+            .ok()
+            .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("gespan-remote-{}", std::process::id()))
+            });
+        let tickets: Arc<dyn crate::tickets::TicketBackend> =
+            Arc::new(gespan_core::tickets::Tickets::new(remote_dir.clone()));
+        let remote = shared_remote.unwrap_or_else(|| {
+            let remote = Arc::new(gespan_core::remote::Connections::new(remote_dir));
+            gespan_core::remote::set_default_connections(remote.clone());
+            let quit_remote = remote.clone();
+            cx.on_app_quit(move |_, cx| {
+                let remote = quit_remote.clone();
+                cx.background_executor().spawn(async move {
+                    remote.shutdown();
+                })
+            })
+            .detach();
+            remote
+        });
+        let remote_clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                if this
+                    .update(cx, |this, cx| this.refresh_remote_projects(cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let metadata: Vec<_> = summaries.iter().map(|s| (s.id, s.cwd.clone())).collect();
+        let mut workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
+        workspace.start_tab_clocks(title_tabs::unix_now());
+        gespan_core::cli::initialize(&workspace.preferences.binary_paths);
+        for (project, saved) in &workspace.actions {
+            actions::publish_personal(project, saved);
+        }
+        crate::installed_providers::probe(cx);
+        let latest_state = Arc::new(Mutex::new(serde_json::to_string(&workspace).unwrap()));
+        let quit_state = latest_state.clone();
+        let quit_store = store.clone();
+        // This application-level hook survives the last window/entity being released.
+        let app: &mut App = cx;
+        if !secondary {
+            app.on_app_quit(move |cx| {
+                let state = quit_state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let store = quit_store.clone();
+                cx.background_executor().spawn(async move {
+                    let _ = locked(&store).and_then(|s| s.save_ui_state(&state));
+                })
+            })
+            .detach();
+        }
+        let owner = crate::owner::Owner::from(cx.weak_entity());
+        let sidebar_frame = cx.new(|_| Chrome {
+            owner: owner.clone(),
+            kind: ChromeKind::Sidebar,
+            renders: 0,
+        });
+        let tabs_frame = cx.new(|_| Chrome {
+            owner,
+            kind: ChromeKind::Tabs,
+            renders: 0,
+        });
+        let active_kind = summaries
+            .iter()
+            .find(|s| Some(s.id) == workspace.active)
+            .map_or(Kind::FALLBACK, |s| Kind::from_id(&s.provider));
+        let session_clock = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                if this
+                    .update(cx, |this, cx| {
+                        this.poll_reminders(cx);
+                        this.poll_automations(cx);
+                        this.load_decision_tasks(cx);
+                        this.update_chat_visibility(cx);
+                        if this.workspace.sidebar_visible {
+                            this.notify_sidebar(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        // The change hook is process-wide; under `cargo test` every test's
+        // shell would take it from the one before, so a test that needs it
+        // installs it itself (see `listen_for_decision_changes`).
+        if !secondary && !cfg!(test) {
+            listen_for_decision_changes(cx);
+        }
+        let git_project = workspace.project.clone();
+        let git = cx.new(|cx| crate::git_status::ProjectGit::new(git_project, cx));
+        let git_observation = cx.observe(&git, |this, git, cx| {
+            let cwd = git.read(cx).root.clone();
+            for view in this.sessions.values() {
+                if view.read(cx).review.read(cx).session().1 == cwd {
+                    view.update(cx, |view, cx| view.refresh_git_actions(cx));
+                }
+            }
+            // The page head's panel toggle shows whether there are changes.
+            this.tabs_frame.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
+        let resources = cx.new(ResourceMonitor::new);
+        let resource_observation = cx.observe(&resources, |_, _, cx| cx.notify());
+        let resource_stops = cx.subscribe(&resources, |this, _, StopSession(id), cx| {
+            if let Some(session) = this.sessions.get(id) {
+                session.update(cx, |session, cx| session.stop_if_busy(cx));
+            } else if let Some(m) = this.pilots.clone() {
+                m.update(cx, |m, cx| m.stop_session(*id, cx));
+            }
+        });
+        let worktree_focus = workspace.worktree_focus.clone();
+        let session_worktrees = sidebar_metadata.worktrees;
+        let notification_state = notifications::State::new(&workspace, store.clone(), cx);
+        if let Some(setups) = crate::worktree_setups::get(cx) {
+            cx.observe(&setups, |_, _, cx| cx.notify()).detach();
+        }
+        cx.observe_global::<crate::installed_providers::InstalledProviders>(|this, cx| {
+            this.sync_board_projects(cx);
+        })
+        .detach();
+        let mut this = Self {
+            pilots: None,
+            quick_open: None,
+            report: Default::default(),
+            image_lightbox: None,
+            orchestrator_bridge: None,
+            session_facts: HashMap::new(),
+            facts_pending: HashSet::new(),
+            session_tree: sidebar_metadata.links.clone(),
+            launching: HashSet::new(),
+            starting: HashMap::new(),
+            seen_turn_ends: HashMap::new(),
+            waiting_reported: HashSet::new(),
+            mail_flushing: HashSet::new(),
+            cancelled: HashSet::new(),
+            turn_hops: HashMap::new(),
+            seen_typed: HashMap::new(),
+            held_mail: HashMap::new(),
+            mail_waiters: Vec::new(),
+            remote_for: orchestrator_remote::default_remote(),
+            remote_started: HashMap::new(),
+            mobile: mobile_host::Mobile::default(),
+            orchestrations: HashMap::new(),
+            control_bridge: None,
+            orchestration_summaries: sidebar_metadata.orchestrations,
+            started_by: sidebar_metadata.started_by,
+            usage_footer: cx.new(|cx| UsageFooter::new(active_kind, cx)),
+            resources,
+            sidebar_frame,
+            sidebar_list: sidebar_list::SidebarList::new(cx),
+            sidebar_slide: None,
+            sidebar_fraction: if workspace.sidebar_visible { 1. } else { 0. },
+            settings_nav_visible: true,
+            sidebar_peek: None,
+            peek_animating: false,
+            peek_close: None,
+            peek_toggle_bounds: AnchorSlot::default(),
+            page_head_more: AnchorSlot::default(),
+            fullscreen: false,
+            window_controls: 0.,
+            right_panel_min: crate::right_panel::WIDTH_MIN,
+            #[cfg(target_os = "linux")]
+            client_decorations: false,
+            tabs_frame,
+            store,
+            remote,
+            remote_project_picker: None,
+            remote_refreshing: false,
+            remote_marks: HashMap::new(),
+            _remote_clock: remote_clock,
+            sessions: HashMap::new(),
+            session_observations: HashMap::new(),
+            closed_panes: HashSet::new(),
+            session_summaries: HashMap::new(),
+            draft_sessions: sidebar_metadata.drafts,
+            history_recency: HashMap::new(),
+            history_clock: 0,
+            session_marks: HashMap::new(),
+            tab_marks: HashMap::new(),
+            machine_marks: HashMap::new(),
+            agents_open: false,
+            agents_tick: None,
+            agents_scroll: ScrollHandle::new(),
+            busy_sessions: HashSet::new(),
+            hold: Default::default(),
+            keep_awake: gespan_keep_awake::KeepAwake::new(),
+            notification_state,
+            quick: Default::default(),
+            unseen_finished: HashSet::new(),
+            archiving: HashSet::new(),
+            archive_shortcut_held: false,
+            external_editors: None,
+            groups: sidebar_metadata.groups,
+            reminders: sidebar_metadata.reminders,
+            renaming: None,
+            link_dialog: None,
+            tickets,
+            connected_trackers: None,
+            stale_tickets: HashSet::new(),
+            ticket_requests: HashMap::new(),
+            board_service: Default::default(),
+            ticket_sequence: 0,
+            ticket_drafts: HashMap::new(),
+            action_dialog: None,
+            action_notice: None,
+            setup: None,
+            setup_launch: cwd.clone(),
+            action_notice_seq: 0,
+            actions_anchor: AnchorSlot::default(),
+            editor_anchor: AnchorSlot::default(),
+            editor_menu: Default::default(),
+            pending_continue: None,
+            terminal_app: continue_outside::default_terminal_app(),
+            action_terminals: HashMap::new(),
+            action_listing: None,
+            action_sections: HashSet::new(),
+            deleting: HashSet::new(),
+            removal_prompt: false,
+            worktree_cleanups: HashMap::new(),
+            group_writes: None,
+            selected_sessions: HashSet::new(),
+            selection_anchor: None,
+            context_selection: false,
+            sidebar_target: None,
+            session_row_bounds: HashMap::new(),
+            folder_bounds: HashMap::new(),
+            sidebar_drop: None,
+            folder_drag: None,
+            skip_folder_click: false,
+            filter_anchor: AnchorSlot::default(),
+            folder_picker: None,
+            pending_folder: None,
+            _session_clock: session_clock,
+            idle_clock: None,
+            notes: None,
+            inbox: None,
+            automations: None,
+            flows: None,
+            board: None,
+            home: None,
+            my_tasks: None,
+            my_task_records: HashMap::new(),
+            my_task_turns: HashMap::new(),
+            my_tasks_events: None,
+            my_task_sent: HashSet::new(),
+            draft_forge: None,
+            my_task_flows: Vec::new(),
+            my_task_decisions: Vec::new(),
+            decision_tasks_loading: false,
+            decision_tasks_again: false,
+            active_app_view: None,
+            app_view_events: Vec::new(),
+            automation_state: Default::default(),
+            flows_state: Default::default(),
+            settings: None,
+            settings_events: None,
+            settings_overlay_watch: None,
+            app_search: None,
+            saved_search: None,
+            order: Vec::new(),
+            workspace,
+            focus: cx.focus_handle(),
+            sidebar_focus: cx.focus_handle(),
+            session_hover: None,
+            session_preview: None,
+            preview_close: None,
+            preview_open: None,
+            sidebar_last_scroll: None,
+            window_observed: false,
+            shortcuts: None,
+            window_active: false,
+            window_glass: None,
+            window_blur: None,
+            theme_project: None,
+            quit_prompted: false,
+            in_flight_written: None,
+            menu_bar: menu_bar::MenuBar::new(!cfg!(target_os = "macos")),
+            menu: None,
+            background_dialog: None,
+            import_sessions: Default::default(),
+            backgrounds: HashMap::new(),
+            backdrop: None,
+            background_card: AnchorSlot::default(),
+            project_anchor: AnchorSlot::default(),
+            history: VisitHistory::default(),
+            navigation_revision: 0,
+            pending_project_blanks: HashSet::new(),
+            new_tab_task: None,
+            worktree_focus,
+            session_worktrees,
+            sidebar_hidden_sessions: sidebar_metadata.sidebar_hidden,
+            worktree_returns: HashMap::new(),
+            error: None,
+            resize: None,
+            git,
+            right_panel: None,
+            right_resize: None,
+            right_resize_hovered: false,
+            right_slide: None,
+            reviews: HashMap::new(),
+            review_slide: None,
+            pending_review: None,
+            pending_browser: None,
+            pending_links: Vec::new(),
+            opening_links: HashSet::new(),
+            drawn_reviews: Vec::new(),
+            pending_composer_focus: None,
+            review_focused: false,
+            review_drag: false,
+            split_bounds: HashMap::new(),
+            pane_bounds: AnchorSlot::default(),
+            pilot_bounds: AnchorSlot::default(),
+            pane_drag: None,
+            pane_sash: None,
+            pane_motion: None,
+            skip_session_click: false,
+            sidebar_auto_hidden: false,
+            sidebar_fitted_room: None,
+            terminals: HashMap::new(),
+            terminal_pane_views: HashMap::new(),
+            dock_slide: None,
+            dock_resize: None,
+            dock_hover: None,
+            dock_tab_motion: Default::default(),
+            dock_drag: None,
+            right_drawn: 0.,
+            dock_shifts: HashMap::new(),
+            dock_skip_click: false,
+            dock_tab_scroll: ScrollHandle::new(),
+            move_terminal_anchor: AnchorSlot::default(),
+            terminal_chip_anchor: AnchorSlot::default(),
+            live_mark: None,
+            viewport_width: 1200.,
+            viewport_height: 800.,
+            observations: vec![git_observation, resource_observation, resource_stops],
+            generation: Arc::new(AtomicU64::new(0)),
+            latest_state,
+            secondary,
+            window_key: cx.entity_id(),
+            session_sync: None,
+            render_passes: 0,
+        };
+        if !cfg!(test) {
+            this.scan_external_editors(cx);
+        }
+        this.observe_accounts(cx);
+        this.observe_picker_preferences(cx);
+        if !secondary {
+            let pilot_owner = cx.weak_entity();
+            let pilot_active = this
+                .workspace
+                .scope_focus
+                .get(&this.tab_scope())
+                .and_then(|tab| match tab {
+                    TitleTab::Pilot { id, .. } => Some(id.clone()),
+                    _ => None,
+                });
+            let pilots = cx.new(|cx| {
+                crate::pilots::Pilots::new(
+                    this.store.clone(),
+                    pilot_owner,
+                    this.workspace.preferences.clone(),
+                    pilot_active,
+                    cx,
+                )
+            });
+            if let Ok(path) = locked(&this.store).map(|store| store.database_path().to_path_buf()) {
+                crate::board::turns::install(path, Some(pilots.downgrade()), cx);
+            }
+            this.observations.push(cx.subscribe(
+                &pilots,
+                |this, _, _: &crate::pilots::Changed, cx| {
+                    // A Pilot created or renamed shows in the automation editor.
+                    if let Some(view) = this.automations.clone() {
+                        let pilots = this.pilot_names(cx);
+                        view.update(cx, |view, cx| view.set_pilots(pilots, cx));
+                    }
+                    this.sync_pilot_search(cx);
+                    // A Pilot's chat starting or ending a turn is a running
+                    // chat for the quit guard and the next launch.
+                    this.sync_in_flight(cx);
+                    this.update_usage_provider(cx);
+                    this.invalidate_chrome(cx);
+                    cx.notify();
+                },
+            ));
+            this.observations.push(cx.subscribe(
+                &pilots,
+                |this, _, opened: &crate::pilots::TabOpened, cx| {
+                    this.pilot_opened(opened.0.clone(), cx);
+                },
+            ));
+            this.observations.push(cx.subscribe(
+                &pilots,
+                |_, _, open: &crate::pilots::OpenRunSession, cx| {
+                    let id = open.0.clone();
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            let native = locked(&this.store)
+                                .ok()
+                                .and_then(|store| store.resolve_existing_session_id(&id));
+                            if let Some(native) = native {
+                                this.open(native, window, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                },
+            ));
+            this.observations.push(cx.subscribe(
+                &pilots,
+                |_, _, _: &crate::pilots::HidePilots, cx| {
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            let mut prefs = this.workspace.preferences.clone();
+                            prefs.pilots = false;
+                            this.set_preferences(prefs, window, cx);
+                        });
+                    })
+                    .detach();
+                },
+            ));
+            this.observations.push(cx.subscribe(
+                &pilots,
+                |_, _, request: &crate::pilots::ShowDetails, cx| {
+                    let id = request.0.clone();
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if this
+                                .pilots
+                                .as_ref()
+                                .is_some_and(|m| m.read(cx).active.as_ref() == Some(&id))
+                            {
+                                this.set_right_panel_open(true, window, cx);
+                            }
+                        });
+                    })
+                    .detach();
+                },
+            ));
+            let mut pilot_chrome = pilots.read(cx).overview_chrome(cx);
+            let mut pilot_error = pilots.read(cx).error.clone();
+            let mut pilot_session = pilots.read(cx).routed_session();
+            let mut pilot_launches = pilots.read(cx).pilot_folders(&this.workspace.project);
+            this.observations
+                .push(cx.observe(&pilots, move |this, pilots, cx| {
+                    let session = pilots.read(cx).routed_session();
+                    if session != pilot_session {
+                        pilot_session = session;
+                        this.update_chat_visibility(cx);
+                    }
+                    // Any Pilot's launch here fills its sidebar folder.
+                    let launches = pilots.read(cx).pilot_folders(&this.workspace.project);
+                    if launches != pilot_launches {
+                        pilot_launches = launches;
+                        this.notify_sidebar(cx);
+                    }
+                    let chrome = pilots.read(cx).overview_chrome(cx);
+                    if chrome != pilot_chrome {
+                        pilot_chrome = chrome;
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    }
+                    let error = &pilots.read(cx).error;
+                    if *error != pilot_error {
+                        pilot_error = error.clone();
+                        cx.notify();
+                    }
+                }));
+            this.pilots = Some(pilots);
+            // Its roster loaded with it: Pilot Flow events can be delivered.
+            this.flush_pilot_flow_events(cx);
+            this.bind_notices(cx);
+        }
+        // Every window hosts its own runs, so each has its own control bridge.
+        this.init_control_bridge(cx);
+        this.init_orchestrator_bridge(cx);
+        this.resume_mail(cx);
+        for summary in summaries {
+            if this
+                .pilots
+                .as_ref()
+                .is_some_and(|m| m.read(cx).is_pilot_session(summary.id))
+            {
+                continue;
+            }
+            this.order.push(summary.id);
+            this.session_summaries.insert(summary.id, summary);
+        }
+        if !secondary {
+            this.init_mobile_host(cx);
+            this.restore_hold(cx);
+            this.restore_orchestrations(cx);
+            this.resume_interrupted(cx);
+        }
+        if let Some(id) = this.workspace.active {
+            this.ensure_session(this.workspace.session_for_pane(id), cx);
+            this.record_worktree_session(id, cx);
+        }
+        if let Some(id) = this.workspace.active {
+            this.history.record(id);
+        }
+        this.update_chat_visibility(cx);
+        this.update_usage_provider(cx);
+        this.apply_preferences(cx);
+        this.poll_reminders(cx);
+        if !secondary {
+            this.initialize_automations(cx);
+            this.initialize_flows(cx);
+        } else {
+            // Read-only: the first window schedules; this one lists the runs.
+            this.load_automation_sessions(cx);
+        }
+        // Tests install a fake backend instead of reading the real keychain.
+        #[cfg(not(test))]
+        this.refresh_connected_trackers(cx);
+        if secondary {
+            this.observations.push(
+                cx.observe_global::<crate::hold::Hold>(|this, cx| this.hold_changed_elsewhere(cx)),
+            );
+        }
+        if let Some(machines) = crate::machines::get(cx) {
+            this.observations
+                .push(cx.observe(&machines, |this, _, cx| this.machines_changed(cx)));
+            // One window tells the user; the others would repeat it.
+            if !secondary {
+                this.observations.push(cx.subscribe(
+                    &machines,
+                    |_, _, notice: &crate::machines::Notice, cx| {
+                        let notice = notice.clone();
+                        cx.spawn(async move |this, cx| {
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                this.deliver_machine_notice(&notice, window, cx)
+                            });
+                        })
+                        .detach();
+                    },
+                ));
+            }
+            this.sync_machine_marks(cx);
+        }
+        if this.workspace.active.is_none() {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.ensure_project_session(window, cx);
+                    this.persist(cx);
+                });
+            })
+            .detach();
+        }
+        this
+    }
+    fn update_chat_visibility(&mut self, cx: &mut Context<Self>) {
+        if let Some(inbox) = &self.inbox {
+            let active =
+                self.active_app_view == Some(app_views::AppView::Inbox) && self.settings.is_none();
+            inbox.update(cx, |inbox, cx| inbox.set_active(active, cx));
+        }
+        // Every pane of the active tab is on screen, not just the focused one.
+        let mut shown: HashSet<i64> = match self.workspace.active_tab() {
+            Some(tab)
+                if !self.app_view_open() && self.settings.is_none() && !self.pilot_active(cx) =>
+            {
+                self.workspace.layout(tab).leaf_ids().into_iter().collect()
+            }
+            _ => HashSet::new(),
+        };
+        // A session opened in the Pilot details panel is on screen too. Left
+        // out, it was trimmed as inactive and the panel showed it empty.
+        if self.pilot_active(cx)
+            && self.workspace.right_panel_open
+            && !self.app_view_open()
+            && self.settings.is_none()
+        {
+            shown.extend(
+                self.pilots
+                    .as_ref()
+                    .and_then(|m| m.read(cx).routed_session()),
+            );
+        }
+        if self.active_app_view == Some(app_views::AppView::Inbox)
+            && self.settings.is_none()
+            && self.app_search.is_none()
+            && let Some(id) = self
+                .inbox
+                .as_ref()
+                .and_then(|inbox| inbox.read(cx).shown_ask_session())
+        {
+            shown.insert(id);
+        }
+        // Hidden tabs keep their prepared image and any in-flight load. Only
+        // closing a tab/pane should discard its background.
+        let open: HashSet<i64> = self.workspace.open_sessions().into_iter().collect();
+        self.backgrounds.retain(|id, _| open.contains(id));
+        for &id in &shown {
+            self.ensure_session(id, cx);
+            self.history_clock += 1;
+            self.history_recency.insert(id, self.history_clock);
+        }
+        for (&id, view) in &self.sessions {
+            view.update(cx, |v, cx| {
+                if shown.contains(&id) {
+                    v.load(cx);
+                }
+                v.transcript
+                    .update(cx, |t, cx| t.visible(shown.contains(&id), cx))
+            });
+        }
+        self.trim_session_histories(&shown, cx);
+    }
+    fn add(&mut self, mut summary: Session, cx: &mut Context<Self>) {
+        self.fold_worktree_session(&mut summary);
+        self.workspace.add_project(&summary.cwd);
+        // A session started in the background adds its project without a
+        // persist, so tell an open Board here too.
+        self.sync_board_projects(cx);
+        self.add_loaded(summary, cx);
+    }
+    /// A chat that starts in a linked Git worktree lists under the worktree's
+    /// main checkout and keeps working in the worktree, as launch folds older
+    /// ones: a worktree is never a project of its own, so its tab groups with
+    /// its project and opening it shows that project in the sidebar.
+    fn fold_worktree_session(&mut self, summary: &mut Session) {
+        if summary.id < 0 {
+            return;
+        }
+        let Some(root) = gespan_core::git::linked_worktree_root(std::path::Path::new(&summary.cwd))
+        else {
+            return;
+        };
+        let root = root.to_string_lossy().into_owned();
+        let tree = std::mem::replace(&mut summary.cwd, root.clone());
+        if let Err(error) =
+            locked(&self.store).and_then(|store| store.fold_worktree_sessions(&tree, &root))
+        {
+            tracing::warn!(%error, worktree = %tree, "cannot move a worktree's chat to its project");
+        }
+        // Chats already here from that worktree follow it.
+        for other in self.session_summaries.values_mut() {
+            if other.cwd == tree {
+                other.cwd = root.clone();
+            }
+        }
+        self.session_worktrees
+            .entry(summary.id)
+            .or_insert_with(|| Some(tree));
+    }
+    /// Loading history must not turn every session directory into a rail project.
+    fn add_loaded(&mut self, summary: Session, cx: &mut Context<Self>) {
+        let id = summary.id;
+        if self.sessions.contains_key(&id) || !crate::windows::claim(id, cx.entity_id(), cx) {
+            return;
+        }
+        self.session_summaries.insert(id, summary.clone());
+        self.attach_conversation(summary, cx);
+        if !self.order.contains(&id) {
+            self.order.push(id);
+        }
+    }
+    /// A live Conversation wired to the shell, without a sidebar row of its own.
+    fn attach_conversation(&mut self, summary: Session, cx: &mut Context<Self>) {
+        let id = summary.id;
+        self.session_marks
+            .insert(id, cx.new(|_| SessionMark::new(summary.provider.clone())));
+        self.tab_marks
+            .insert(id, cx.new(|_| SessionMark::tab(summary.provider.clone())));
+        let appearance = self.appearance(&summary.cwd);
+        let worktree = self.session_worktrees.get(&id).cloned().flatten();
+        let view = cx.new(|cx| Conversation::new(summary, self.store.clone(), cx));
+        view.update(cx, |view, cx| {
+            // Events may arrive before the first asynchronous agent load. Seed
+            // the indexed working directory so those events cannot erase it.
+            view.restore_worktree(worktree, None, cx);
+            view.draft_hint = self.draft_sessions.contains(&id);
+            view.set_project_appearance(appearance, cx);
+            view.transcript.update(cx, |transcript, cx| {
+                transcript.apply_preferences(&self.workspace.preferences, cx)
+            });
+        });
+        self.attach_session(id, view, cx);
+        self.serve_sessions(id, cx);
+    }
+    /// Keeps a chat, and answers its events, in this window.
+    fn attach_session(&mut self, id: i64, view: Entity<Conversation>, cx: &mut Context<Self>) {
+        // Everything subscribed below belongs to this chat, so it is kept per
+        // session and dropped when the chat is released or forgotten.
+        let shared = std::mem::take(&mut self.observations);
+        self.attach_session_observers(id, &view, cx);
+        let own = std::mem::replace(&mut self.observations, shared);
+        self.session_observations.entry(id).or_default().extend(own);
+        self.sessions.insert(id, view);
+        self.orchestration_view_added(id, cx);
+        // Restored after a restart, a held session has no view state of its own.
+        if crate::hold::active(cx) {
+            self.refresh_session_mark(id, cx);
+        }
+    }
+    fn attach_session_observers(
+        &mut self,
+        id: i64,
+        view: &Entity<Conversation>,
+        cx: &mut Context<Self>,
+    ) {
+        let view = view.clone();
+        self.observe_chat_branch(&view, cx);
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, event: &crate::conversation::StopWatching, cx| {
+                this.stop_watching_child(id, event.0, cx)
+            },
+        ));
+        self.observations
+            .push(cx.subscribe(&view, move |this, _, _: &SessionChanged, cx| {
+                let Some(view) = this.sessions.get(&id) else {
+                    return;
+                };
+                this.session_worktrees
+                    .insert(id, view.read(cx).settings.worktree_cwd.clone());
+                // A finished turn may have edited files or moved to a worktree.
+                if this.workspace.active == Some(id) {
+                    this.sync_git(cx);
+                    this.git.update(cx, |git, cx| git.reload(cx));
+                }
+                this.sync_search_session(id, cx);
+                // The Board's link chips show a session waiting on the user.
+                let waiting = this.session_metadata(id, cx).needs_approval();
+                let store = this.store.clone();
+                crate::board::turns::set_waiting(&store, id, waiting, cx);
+                this.orchestration_session_changed(id, cx);
+                this.automation_session_changed(id, cx);
+                this.flow_session_changed(id, cx);
+                this.retire_background_tabs(cx);
+                this.sync_review_locks(cx);
+                this.refresh_session_mark(id, cx);
+                this.sync_keep_awake();
+                this.sync_in_flight(cx);
+                crate::windows::sessions_changed(cx.entity_id(), cx);
+                this.notification_session_changed(id, cx);
+                this.update_usage_provider(cx);
+                this.update_chat_visibility(cx);
+                this.chat_chrome_changed(cx);
+                cx.notify();
+            }));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, made: &crate::conversation::WorktreeCreated, cx| {
+                this.session_made_worktree(id, made.0.clone(), cx)
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            |this, _, renamed: &crate::conversation::WorktreeRenamed, cx| {
+                this.worktree_renamed(renamed.0.clone(), cx)
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, event: &crate::conversation::TicketChanged, cx| {
+                this.agent_changed_ticket(id, event.0.clone(), cx)
+            },
+        ));
+        self.observations
+            .push(cx.subscribe(&view, |this, _, transfer: &Transfer, cx| {
+                this.transfer_response(transfer.clone(), cx)
+            }));
+        self.observations.push(cx.subscribe(
+            &view,
+            |this, _, moved: &gespan_core::project_location::Moved, cx| {
+                this.project_moved(moved, cx)
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, event: &crate::conversation::OpenSessionChanges, cx| {
+                let tab = event.0.clone();
+                // The card's pane takes focus, so its review opens beside it.
+                this.pending_review = Some((id, tab));
+                cx.notify();
+            },
+        ));
+        self.observations.push(cx.subscribe(
+            &view,
+            move |this, _, opened: &crate::conversation::BrowserTabOpened, cx| {
+                // Once a thread, and only in the thread the user is looking at.
+                if this.viewing_session() == Some(id) && crate::browser::claim_auto_show(cx, id) {
+                    this.pending_browser = Some((
+                        id,
+                        crate::review::ReviewTab::Browser {
+                            session: id,
+                            tab: opened.0.clone(),
+                            own: false,
+                        },
+                    ));
+                    cx.notify();
+                }
+            },
+        ));
+        self.observations
+            .push(cx.observe(&view, move |this, _, cx| {
+                if this
+                    .session_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.id == id)
+                {
+                    this.sidebar_frame.update(cx, |_, cx| cx.notify());
+                }
+            }));
+        self.observe_orchestration(&view, id, cx);
+        self.observe_session_folders(&view, id, cx);
+        self.observe_continue_outside(&view, id, cx);
+    }
+    /// After this frame, tell each review pane whether it was drawn: one
+    /// that was not (its thread is not on screen) stops its browser tab's
+    /// view, and starts it again once drawn.
+    fn track_drawn_reviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drawn_reviews.clear();
+        let this = cx.entity();
+        window.defer(cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                let drawn = std::mem::take(&mut this.drawn_reviews);
+                let reviews: Vec<_> = this
+                    .reviews
+                    .values()
+                    .cloned()
+                    .chain(this.review_slide.as_ref().map(|(_, _, r)| r.clone()))
+                    .collect();
+                for review in reviews {
+                    let shown = drawn.contains(&review.entity_id());
+                    review.update(cx, |r, cx| r.set_drawn(shown, cx));
+                }
+            });
+        });
+    }
+    /// F6 (or Cmd+Escape on macOS) in a browser tab: the keys go back to the thread's
+    /// composer, or to the window when the review fills the card.
+    fn leave_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.review_focused = false;
+        let chat_shown = self
+            .active_review(cx)
+            .is_none_or(|review| !review.read(cx).state.chat_hidden);
+        match self.viewing_session().and_then(|id| self.sessions.get(&id)) {
+            Some(view) if chat_shown => {
+                let focus = view.read(cx).input.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            _ => window.focus(&self.focus, cx),
+        }
+        cx.notify();
+    }
+    /// A web link clicked in thread `session` (`None`: the thread the user
+    /// is looking at): a new tab of the thread's in-app browser, the user's
+    /// own, shown beside the thread. Needs no browser switch: that is about
+    /// agents only. When the in-app browser cannot open it, the system
+    /// browser does, and the thread says why. A chat with no pane in this
+    /// workspace (a Pilot's, Inbox Ask) has nowhere to show the page, so
+    /// its links go straight to the system browser (R29).
+    pub(crate) fn open_thread_link(
+        &mut self,
+        session: Option<i64>,
+        url: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = session.or_else(|| self.viewing_session()) else {
+            cx.open_url(&url);
+            return;
+        };
+        if self.workspace.tab_of(session).is_none() {
+            cx.open_url(&url);
+            return;
+        }
+        let Some(host) = crate::browser::host(cx) else {
+            self.link_fallback(session, &url, "the in-app browser is not running", cx);
+            return;
+        };
+        // Already on its way: the first click's tab is the one to show.
+        if !self.opening_links.insert((session, url.clone())) {
+            return;
+        }
+        // Starting the browser can take a while: say so until the pane opens.
+        if let Some(view) = self.sessions.get(&session) {
+            view.update(cx, |view, cx| view.show_link_opening(cx));
+        }
+        let key = crate::browser::session_key(session);
+        let opening = url.clone();
+        let task = cx.background_executor().spawn(async move {
+            host.serialized(|| host.open_user_tab(&key, gespan_core::browser::WINDOW, &opening))
+        });
+        cx.spawn(async move |this, cx| {
+            let opened = task.await;
+            let _ = this.update(cx, |this, cx| {
+                crate::browser::reread(cx);
+                this.opening_links.remove(&(session, url.clone()));
+                let still_opening = this.opening_links.iter().any(|(s, _)| *s == session);
+                if !still_opening && let Some(view) = this.sessions.get(&session) {
+                    view.update(cx, |view, cx| view.clear_link_opening(cx));
+                }
+                match opened {
+                    Ok(tab) => {
+                        this.pending_links.push((
+                            session,
+                            crate::review::ReviewTab::Browser {
+                                session,
+                                tab: tab.0,
+                                own: true,
+                            },
+                            url,
+                        ));
+                        cx.notify();
+                    }
+                    Err(error) => this.link_fallback(session, &url, &error, cx),
+                }
+            });
+        })
+        .detach();
+    }
+    /// The threads some tab of the workspace shows.
+    fn shown_threads(&self) -> HashSet<i64> {
+        self.workspace
+            .open_sessions()
+            .into_iter()
+            .map(|pane| self.workspace.session_for_pane(pane))
+            .collect()
+    }
+    /// Threads of `before` ([`Self::shown_threads`]) that no tab shows any
+    /// more close the user's own browser tabs they opened from links: no
+    /// pane is left to show or close them. Their agents' tabs stay.
+    fn close_left_threads_browser_tabs(&self, before: HashSet<i64>, cx: &App) {
+        let shown = self.shown_threads();
+        let left: Vec<String> = before
+            .difference(&shown)
+            .map(|session| crate::browser::session_key(*session))
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        let Some(host) = crate::browser::host(cx) else {
+            return;
+        };
+        // Off the UI thread: closing waits for the browser.
+        cx.background_executor()
+            .spawn(async move {
+                for key in left {
+                    host.serialized(|| host.thread_closed(&key));
+                }
+            })
+            .detach();
+    }
+    /// The in-app browser could not open `url`: the system browser does, and
+    /// thread `session` says so for a moment.
+    fn link_fallback(&mut self, session: i64, url: &str, why: &str, cx: &mut Context<Self>) {
+        cx.open_url(url);
+        if let Some(view) = self.sessions.get(&session) {
+            let why = why.trim().trim_end_matches('.').to_owned();
+            view.update(cx, |view, cx| view.show_link_notice(why, cx));
+        }
+    }
+    /// The session of the pane the user is looking at.
+    fn viewing_session(&self) -> Option<i64> {
+        self.workspace
+            .active
+            .map(|pane| self.workspace.session_for_pane(pane))
+    }
+    /// The pane whose review already shows `tab`, a browser tab.
+    fn browser_tab_pane(&self, tab: &crate::review::ReviewTab, cx: &App) -> Option<i64> {
+        let crate::review::ReviewTab::Browser { tab, .. } = tab else {
+            return None;
+        };
+        self.reviews
+            .iter()
+            .find(|(pane, review)| {
+                self.workspace.tab_of(**pane).is_some() && review.read(cx).shows_browser_tab(tab)
+            })
+            .map(|(pane, _)| *pane)
+    }
+    /// SessionPane's reviewUndoLocked: another running session shares the checkout.
+    fn sync_review_locks(&mut self, cx: &mut Context<Self>) {
+        let running: Vec<(i64, String)> = self
+            .sessions
+            .iter()
+            .filter(|(_, view)| view.read(cx).busy)
+            .map(|(&id, view)| (id, view.read(cx).review.read(cx).session().1.to_owned()))
+            .collect();
+        for (&id, view) in &self.sessions {
+            let review = view.read(cx).review.clone();
+            let cwd = review.read(cx).session().1.to_owned();
+            let locked = running
+                .iter()
+                .any(|(other, path)| *other != id && *path == cwd);
+            review.update(cx, |review, cx| review.set_undo_locked(locked, cx));
+        }
+    }
+    fn refresh_session_mark(&mut self, id: i64, cx: &mut Context<Self>) {
+        let id = self.workspace.session_for_pane(id);
+        let Some(view) = self.sessions.get(&id) else {
+            return;
+        };
+        let session = view.read(cx);
+        let busy = session.responding();
+        let focused = !self.app_view_open() && self.workspace.active == Some(id);
+        let mut finished = false;
+        if busy {
+            self.busy_sessions.insert(id);
+            self.unseen_finished.remove(&id);
+        } else if session.busy {
+            // Explicit cancellation is already idle in the UI. The worker is
+            // only finishing its save, so it must not announce a completed turn.
+            self.busy_sessions.remove(&id);
+            self.unseen_finished.remove(&id);
+        } else if self.busy_sessions.remove(&id) {
+            if !focused && !session.summary.archived {
+                self.unseen_finished.insert(id);
+            }
+            finished = true;
+        }
+        if focused || session.summary.archived {
+            self.unseen_finished.remove(&id);
+        }
+        // Held outranks the rest: a session left waiting is still busy.
+        let state = if self.held_mark(id, Some(session), cx) {
+            MarkState::Held
+        } else if busy {
+            MarkState::Working
+        } else if self.unseen_finished.contains(&id) {
+            MarkState::Done
+        } else {
+            MarkState::Idle
+        };
+        // A blocked turn is still busy, but the tab asks for attention first.
+        let attention = session.needs_approval();
+        let tab_state = if attention {
+            MarkState::Attention
+        } else {
+            state
+        };
+        let provider = session.summary.provider.clone();
+        self.session_marks[&id].update(cx, |mark, cx| mark.set(&provider, state, cx));
+        self.tab_marks[&id].update(cx, |mark, cx| mark.set(&provider, tab_state, cx));
+        if finished {
+            // The turn may have changed which files the session holds.
+            self.refresh_session_facts(id, cx);
+        }
+        // Its status is part of every sibling's roster.
+        self.push_rosters(cx);
+        self.orchestrator_session_changed(id, cx);
+    }
+    fn toggle_archive(&mut self, id: i64, cx: &mut Context<Self>) {
+        if !self.archiving.insert(id) {
+            return;
+        }
+        self.close_preview(cx);
+        let archived = !self.session_metadata(id, cx).summary.archived;
+        let db = self.store.clone();
+        let archive = move || gespan_core::store::archive(&db, default_connections, id, archived);
+        let work = cx.background_executor().spawn(async move { archive() });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.archiving.remove(&id);
+                match result {
+                    Ok(()) => {
+                        if let Some(summary) = this.session_summaries.get_mut(&id) {
+                            summary.archived = archived;
+                        }
+                        if let Some(view) = this.sessions.get(&id) {
+                            view.update(cx, |session, cx| {
+                                session.summary.archived = archived;
+                                if archived {
+                                    session.stop_if_busy(cx);
+                                }
+                            });
+                        }
+                        this.refresh_session_mark(id, cx);
+                        if archived && this.workspace.tab_of(id).is_some() {
+                            this.close_pane(id, window, cx);
+                        } else {
+                            this.invalidate_chrome(cx);
+                            cx.notify();
+                        }
+                        this.session_removed(id, true, cx);
+                    }
+                    Err(error) => {
+                        this.session_removed(id, false, cx);
+                        this.error = Some(format!("Could not update archive: {error}"));
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        self.invalidate_chrome(cx);
+    }
+    /// A handoff or fork carries the conversation into its new session, so
+    /// it opens with that history; a second opinion starts a fresh review.
+    fn transfer_response(&mut self, transfer: Transfer, cx: &mut Context<Self>) {
+        use gespan_core::{
+            agent::{Handoff, Settings},
+            response::{self, TransferKind},
+        };
+        let navigation_revision = self.navigation_revision;
+        let store = self.store.clone();
+        let target_kind = Kind::from_id(&transfer.target.provider);
+        let account = crate::accounts::get(cx)
+            .map(|center| center.read(cx).selected(target_kind, &transfer.cwd))
+            .unwrap_or_default();
+        let work = cx.background_executor().spawn(async move {
+            let (mut history, mut turns, mut at) = (transfer.through, transfer.turns, transfer.at);
+            // The view may hold only the newest pages of a long chat.
+            if transfer.kind != TransferKind::SecondOpinion
+                && let Some(before) = transfer.older
+            {
+                let page = locked(&store)?.load_before(transfer.source, before, true)?;
+                let older = page.rows.len();
+                turns = page
+                    .turns
+                    .into_iter()
+                    .chain(turns.into_iter().map(|(turn, info)| (turn + older, info)))
+                    .collect();
+                history.splice(0..0, page.rows);
+                at += older;
+            }
+            let mut prompt = None;
+            let mut draft = None;
+            let (settings, rows, title) = match transfer.kind {
+                TransferKind::Fork => {
+                    let fork = response::fork_at(&history, at);
+                    let mut settings =
+                        response::carried_settings(&transfer.settings, &turns, fork.rows.len());
+                    // A remote host keeps its own transcript; carry a recap instead.
+                    if transfer.cwd.starts_with("remote://") && !fork.rows.is_empty() {
+                        settings.handoff = Some(Handoff {
+                            from: transfer.from.clone(),
+                            brief: response::handoff(&fork.rows),
+                        });
+                    }
+                    draft = fork.draft;
+                    (settings, fork.rows, format!("Fork of {}", transfer.title))
+                }
+                kind => {
+                    let mut settings = Settings {
+                        account,
+                        revision: response::now_ms() * 1_000_000,
+                        model: transfer.target.model.clone(),
+                        effort: transfer.target.effort.clone(),
+                        model_settings: transfer.target.settings.clone(),
+                        access: transfer.settings.access,
+                        worktree_cwd: transfer.settings.worktree_cwd.clone(),
+                        ..Settings::default()
+                    };
+                    if kind == TransferKind::SecondOpinion {
+                        prompt = Some(response::second_opinion(&transfer.from, &transfer.turn));
+                        (settings, Vec::new(), "Second opinion".to_owned())
+                    } else {
+                        settings.handoff = Some(Handoff {
+                            from: transfer.from.clone(),
+                            brief: response::handoff(&history),
+                        });
+                        settings.turns = turns
+                            .into_iter()
+                            .filter(|(turn, _)| *turn < history.len())
+                            .collect();
+                        (settings, history, transfer.title)
+                    }
+                }
+            };
+            let summary = locked(&store)?.create_from(
+                &transfer.target.provider,
+                &transfer.cwd,
+                &title,
+                &settings,
+                &rows,
+            )?;
+            Ok::<_, String>((summary, settings, prompt, draft))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((summary, settings, prompt, draft)) => {
+                    let id = summary.id;
+                    this.add(summary, cx);
+                    this.sessions[&id].update(cx, |view, cx| {
+                        view.install_transfer(settings, prompt, cx);
+                        if let Some(draft) = draft {
+                            view.set_draft_text(draft, cx);
+                        }
+                    });
+                    this.order.retain(|s| *s != id);
+                    this.order.insert(0, id);
+                    if this.navigation_revision == navigation_revision {
+                        this.activate_session(id, window, cx);
+                    }
+                }
+                Err(error) => {
+                    this.error = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn notify_sidebar(&self, cx: &mut Context<Self>) {
+        self.sidebar_list.invalidate_structure();
+        self.sidebar_frame.update(cx, |_, cx| cx.notify());
+    }
+    fn invalidate_chrome(&self, cx: &mut Context<Self>) {
+        self.notify_sidebar(cx);
+        self.tabs_frame.update(cx, |_, cx| cx.notify());
+    }
+    /// The git root is the active session's worktree or folder.
+    fn sync_git(&mut self, cx: &mut Context<Self>) {
+        let session = self
+            .workspace
+            .active
+            .and_then(|id| self.sessions.get(&self.workspace.session_for_pane(id)))
+            .map(|view| {
+                let view = view.read(cx);
+                (
+                    view.settings
+                        .worktree_cwd
+                        .clone()
+                        .unwrap_or_else(|| view.summary.cwd.clone()),
+                    Kind::from_id(&view.summary.provider),
+                )
+            });
+        let (project, provider) = match session {
+            Some((cwd, kind)) => (cwd, Some(kind)),
+            None => (self.working_copy().to_owned(), None),
+        };
+        self.git.update(cx, |git, cx| git.set_project(project, cx));
+        if let (Some(panel), Some(kind)) = (&self.right_panel, provider) {
+            let changes = panel.read(cx).changes.clone();
+            changes.update(cx, |c, _| c.text_provider = kind);
+        }
+        self.sync_right_panel(cx);
+    }
+    /// Shown when open (or sliding shut), over a project, and not covered by an app view.
+    fn right_panel_shown(&self, cx: &App) -> bool {
+        (self.workspace.right_panel_open || self.right_slide.is_some())
+            && !self.app_view_open()
+            && self.settings.is_none()
+            && !self.pilot_setup_open(cx)
+            && (self.pilot_active(cx) || self.git.read(cx).available())
+    }
+    fn sync_right_panel(&mut self, cx: &mut Context<Self>) {
+        // The page head's toggle and its room for window controls follow whether the panel is open.
+        self.tabs_frame.update(cx, |_, cx| cx.notify());
+        let opening = self.right_slide.as_ref().is_some_and(PaneSlide::opening);
+        let shown = !self.pilot_active(cx)
+            && self.workspace.right_panel_open
+            && !self.app_view_open()
+            && self.settings.is_none()
+            && !opening;
+        if let Some(panel) = &self.right_panel {
+            let (terminal_tab, chat) = (self.terminal_in_panel(cx), self.overview_chat(cx));
+            panel.update(cx, |p, cx| {
+                p.set_shown(shown, cx);
+                p.set_terminal_tab(terminal_tab, cx);
+                p.set_chat(chat, cx);
+            });
+        }
+    }
+    fn toggle_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_right_panel_open(!self.workspace.right_panel_open, window, cx);
+    }
+    fn set_right_panel_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panels_locked()
+            || self.app_view_open()
+            || (!self.pilot_active(cx) && !self.git.read(cx).available())
+            || self.workspace.right_panel_open == open
+        {
+            return;
+        }
+        let details_focus =
+            if let Some(pilots) = self.pilots.as_ref().filter(|m| m.read(cx).active.is_some()) {
+                Some(pilots.read(cx).details.focus_handle(cx))
+            } else {
+                self.right_panel.as_ref().map(|p| p.focus_handle(cx))
+            };
+        if !open
+            && details_focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx))
+        {
+            self.focus_active(window, cx);
+        }
+        let full = self.right_panel_width();
+        let to = if open { full } else { 0. };
+        self.workspace.right_panel_open = open;
+        let previous = self.right_slide.take();
+        self.right_slide = (!cx.reduce_motion()).then(|| match previous {
+            Some(slide) => slide.retarget(to, std::time::Instant::now()),
+            None => PaneSlide::new(if open { 0. } else { full }, to, full),
+        });
+        self.sync_right_panel(cx);
+        if open
+            && !self.pilot_active(cx)
+            && let Some(panel) = self.right_panel.clone()
+        {
+            panel.update(cx, |p, cx| p.focus_pane(window, cx));
+        }
+        self.fit_sidebar(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    fn ensure_right_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right_panel.is_some() {
+            return;
+        }
+        let git = self.git.clone();
+        let (tab, order, view) = (
+            self.workspace.right_panel_tab,
+            self.workspace.right_panel_tabs.clone(),
+            self.workspace.changes_view,
+        );
+        // `sync_git` at the end gives it its Terminal tab and its chat.
+        let panel = cx.new(|cx| RightPanel::new(git, tab, order, window, cx));
+        let explorer = panel.read(cx).explorer.clone();
+        self.observations.push(cx.subscribe(
+            &explorer,
+            |this, _, event: &crate::explorer::FileActionError, cx| {
+                this.notification_state
+                    .file_error
+                    .update(cx, |notice, cx| notice.set_message(event.0.clone(), cx));
+                cx.notify();
+            },
+        ));
+        self.observations.push(cx.subscribe_in(
+            &explorer,
+            window,
+            |this, _, event: &crate::explorer::OpenFile, window, cx| {
+                this.open_review(
+                    crate::review::ReviewTab::File {
+                        cwd: this.git.read(cx).project().into(),
+                        path: event.0.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            },
+        ));
+        self.observations.push(cx.subscribe_in(
+            &explorer,
+            window,
+            |this, _, event: &crate::explorer::OpenTerminal, window, cx| {
+                this.new_terminal_in(Some(event.0.clone()), window, cx)
+            },
+        ));
+        self.observations.push(cx.subscribe_in(
+            &explorer,
+            window,
+            |this, _, event: &crate::explorer::OpenSearchMatch, window, cx| {
+                this.open_review_with_preview(
+                    crate::review::ReviewTab::File {
+                        cwd: event.cwd.clone(),
+                        path: event.matched.path.clone(),
+                    },
+                    Some(event.pin),
+                    window,
+                    cx,
+                );
+                if let Some(pane) = this.active_review(cx) {
+                    pane.update(cx, |pane, cx| {
+                        pane.navigate_file(
+                            event.matched.line as usize,
+                            event.matched.column as usize,
+                            cx,
+                        )
+                    });
+                }
+            },
+        ));
+        let changes = panel.read(cx).changes.clone();
+        changes.update(cx, |c, cx| c.set_view(view, cx));
+        self.observations
+            .push(cx.subscribe(&panel, |this, _, event: &PanelEvent, cx| {
+                match event {
+                    PanelEvent::Tab(tab) => {
+                        this.workspace.right_panel_tab = *tab;
+                        if *tab == crate::right_panel::RightTab::Terminal {
+                            this.ensure_panel_terminal(cx);
+                        }
+                    }
+                    PanelEvent::Reordered(order) => this.workspace.right_panel_tabs = order.clone(),
+                }
+                this.persist(cx);
+            }));
+        self.observations.push(cx.subscribe_in(
+            &changes,
+            window,
+            |this, _, event: &crate::changes::ChangesEvent, window, cx| match event {
+                crate::changes::ChangesEvent::View(view) => {
+                    this.workspace.changes_view = *view;
+                    this.persist(cx);
+                }
+                // Git turn reviews drop committed files on their own.
+                crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
+                    this.open_review(
+                        crate::review::ReviewTab::Changes {
+                            cwd: cwd.clone(),
+                            path: path.clone(),
+                            staged: Some(*staged),
+                        },
+                        window,
+                        cx,
+                    );
+                }
+            },
+        ));
+        let history = panel.read(cx).history.clone();
+        self.observations.push(cx.subscribe_in(
+            &history,
+            window,
+            |this, _, event: &crate::history::HistoryEvent, window, cx| {
+                let crate::history::HistoryEvent::OpenCommit {
+                    cwd,
+                    sha,
+                    short_sha,
+                    subject,
+                } = event;
+                this.open_review(
+                    crate::review::ReviewTab::Commit {
+                        cwd: cwd.clone(),
+                        sha: sha.clone(),
+                        short_sha: short_sha.clone(),
+                        subject: subject.clone(),
+                    },
+                    window,
+                    cx,
+                );
+            },
+        ));
+        self.right_panel = Some(panel);
+        self.sync_git(cx);
+    }
+    /// The active tab's review pane, created from its saved state.
+    pub(crate) fn unsaved_files(&self, cx: &App) -> bool {
+        self.reviews
+            .values()
+            .any(|pane| pane.read(cx).unsaved_files(cx))
+    }
+    /// Steps the interface scale one notch up or down, or resets it with 0.
+    fn step_ui_scale(&mut self, step: i32, cx: &mut Context<Self>) {
+        use crate::settings::UI_SCALE_PERCENTS;
+        let current = self.workspace.preferences.ui_scale;
+        let next = match step {
+            0 => Some(100),
+            1 => UI_SCALE_PERCENTS.into_iter().find(|&p| p > current),
+            _ => UI_SCALE_PERCENTS.into_iter().rev().find(|&p| p < current),
+        }
+        .unwrap_or(current);
+        if next == current {
+            return;
+        }
+        self.workspace.preferences.ui_scale = next;
+        self.apply_preferences(cx);
+        self.sync_settings(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    /// The interface scale as a window zoom, applied after the frame that
+    /// noticed it so layout never runs against a viewport that changes mid-draw.
+    fn sync_ui_scale(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let zoom = self.workspace.preferences.ui_scale.clamp(50, 200) as f32 / 100.;
+        if (window.content_zoom() - zoom).abs() < f32::EPSILON {
+            return;
+        }
+        window.defer(cx, move |window, cx| {
+            window.set_content_zoom(zoom, cx);
+            #[cfg(target_os = "macos")]
+            {
+                let height = crate::theme::TITLE_BAR_HEIGHT;
+                window.set_traffic_light_position(crate::traffic_lights::position(zoom, height));
+                crate::traffic_lights::pin(window, height);
+            }
+        });
+    }
+    /// The native stand-in for the web app's Reload: restart the process.
+    /// Unlike a webview reload this stops running agents and terminals, so it
+    /// always asks first.
+    fn request_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quit_prompted {
+            return;
+        }
+        self.quit_prompted = true;
+        let detail = if self.unsaved_files(cx) {
+            "Running agents and terminals will stop, and unsaved file edits will be lost."
+        } else {
+            "Running agents and terminals will stop."
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Reload Gespan?",
+            Some(detail),
+            &["Reload", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.quit_prompted = false;
+                if matches!(answer, Ok(0)) {
+                    crate::restart(cx);
+                }
+            });
+        })
+        .detach();
+    }
+    fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.quit_prompted && !self.settling_sessions(cx).is_empty() {
+            self.quit_prompted = true;
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                "Some sessions are still finishing a command",
+                Some("Quit anyway and stop them? Gespan stays on hold and continues them when you resume."),
+                &["Quit Anyway", "Cancel"],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                let answer = answer.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.quit_prompted = false;
+                    if matches!(answer, Ok(0)) {
+                        // Unsaved edits are still asked about.
+                        this.quit_unless_unsaved(window, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let running =
+            self.running_chats(cx).len() + crate::windows::running_elsewhere(cx.entity_id(), cx);
+        if !self.quit_prompted && running > 0 && !crate::hold::active(cx) {
+            self.quit_prompted = true;
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                &gespan_core::interrupted::quit_message(running),
+                None,
+                &["Quit", "Cancel"],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                let answer = answer.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.quit_prompted = false;
+                    if matches!(answer, Ok(0)) {
+                        this.quit_unless_unsaved(window, cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        self.quit_unless_unsaved(window, cx);
+    }
+    fn quit_unless_unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.unsaved_files(cx) && !crate::windows::unsaved_elsewhere(cx.entity_id(), cx) {
+            crate::quit(cx);
+            return;
+        }
+        if self.quit_prompted {
+            return;
+        }
+        self.quit_prompted = true;
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            "Quit with unsaved file edits?",
+            Some("Save your files before quitting to keep your changes."),
+            &["Quit Without Saving", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                this.quit_prompted = false;
+                if matches!(answer, Ok(0)) {
+                    crate::quit(cx);
+                }
+            });
+        })
+        .detach();
+    }
+    fn active_review(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::review::ReviewPane>> {
+        let id = self.workspace.active?;
+        self.review_for(id, cx)
+    }
+    fn review_for(
+        &mut self,
+        id: i64,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::review::ReviewPane>> {
+        if let Some(review) = self.reviews.get(&id) {
+            return Some(review.clone());
+        }
+        let state = self.workspace.reviews.get(&id)?.clone();
+        if state.tabs.is_empty() {
+            self.workspace.reviews.remove(&id);
+            return None;
+        }
+        Some(self.make_review(id, state, cx))
+    }
+    fn make_review(
+        &mut self,
+        id: i64,
+        state: crate::review::ReviewState,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::review::ReviewPane> {
+        use crate::review::ReviewEvent;
+        let git = self.git.clone();
+        let review = cx.new(|cx| {
+            let mut pane = crate::review::ReviewPane::new(git, state, cx);
+            pane.pane_draggable = true;
+            pane
+        });
+        self.observations.push(cx.subscribe(
+            &review,
+            move |this, review, event: &ReviewEvent, cx| {
+                let Some(id) = this
+                    .reviews
+                    .iter()
+                    .find_map(|(id, pane)| (pane == &review).then_some(*id))
+                else {
+                    return;
+                };
+                match event {
+                    ReviewEvent::WordWrap(wrap) => {
+                        this.workspace.preferences.file_word_wrap = *wrap;
+                        this.apply_preferences(cx);
+                        this.sync_settings(cx);
+                        this.persist(cx);
+                    }
+                    ReviewEvent::Changed => {
+                        let state = review.read(cx).state.clone();
+                        // A closed last tab never comes back as an empty pane.
+                        if state.tabs.is_empty() {
+                            return;
+                        }
+                        this.workspace.reviews.insert(id, state);
+                        this.persist(cx);
+                    }
+                    ReviewEvent::Comment(text) => {
+                        let owner = this.workspace.session_for_pane(id);
+                        this.add_to_chat(owner, text, cx);
+                    }
+                    ReviewEvent::Empty => this.close_review(id, cx),
+                    ReviewEvent::DragPane(position) => {
+                        this.pane_drag = Some(PaneDrag {
+                            source: DragSource::Review(id),
+                            start: *position,
+                            position: *position,
+                            active: false,
+                            over: None,
+                        });
+                    }
+                }
+                cx.notify();
+            },
+        ));
+        self.reviews.insert(id, review.clone());
+        review
+    }
+    /// openChangesTab / openCommitTab in the active tab; the pane slides
+    /// in beside the chat when it is new.
+    fn open_review(
+        &mut self,
+        tab: crate::review::ReviewTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_review_with_preview(tab, None, window, cx);
+    }
+    /// Explorer search previews reuse a clean file tab; explicit opens keep it.
+    fn open_review_with_preview(
+        &mut self,
+        tab: crate::review::ReviewTab,
+        pin: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let crate::review::ReviewTab::File { cwd, path } = &tab {
+            let recent = self.workspace.recent_files.entry(cwd.clone()).or_default();
+            recent.retain(|old| old != path);
+            recent.insert(0, path.clone());
+            recent.truncate(30);
+        }
+        // Closing a title tab retains its pane, like a conversation tab.
+        // Reopening one of its files must recover the existing dirty editor.
+        let retained = self.workspace.review_owners.keys().copied().find(|pane| {
+            self.workspace.tab_of(*pane).is_none()
+                && self
+                    .sessions
+                    .get(&self.workspace.session_for_pane(*pane))
+                    .is_some_and(|s| s.read(cx).summary.cwd == self.workspace.project)
+                && self.in_worktree_scope(*pane, cx)
+                && self
+                    .workspace
+                    .reviews
+                    .get(pane)
+                    .is_some_and(|r| r.tabs.iter().any(|existing| existing.same_tab(&tab)))
+        });
+        if let Some(pane) = retained {
+            self.open_file_pane(pane, window, cx);
+        }
+        // A terminal pane draws no files, so a file opened while it has focus
+        // goes beside its session, which comes forward in its own tab.
+        if let Some(owner) = self
+            .workspace
+            .active
+            .and_then(|id| self.workspace.terminal_panes.get(&id))
+            .map(|pane| pane.owner)
+        {
+            self.focus_pane(owner, window, cx);
+        }
+        let Some(id) = self.workspace.active else {
+            return;
+        };
+        let review = match self.review_for(id, cx) {
+            Some(review) => review,
+            None => {
+                let review = self.make_review(id, Default::default(), cx);
+                if !cx.reduce_motion() {
+                    let ratio = review.read(cx).state.ratio;
+                    let distance = self.split_width() * ratio;
+                    let slide = match self.review_slide.take() {
+                        Some((sid, slide, _)) if sid == id => {
+                            slide.retarget(ratio, std::time::Instant::now())
+                        }
+                        _ => PaneSlide::new(0., ratio, distance),
+                    };
+                    self.review_slide = Some((id, slide, review.clone()));
+                }
+                review
+            }
+        };
+        let entering = self
+            .review_slide
+            .as_ref()
+            .is_some_and(|(sid, slide, _)| *sid == id && slide.opening());
+        review.update(cx, |r, cx| {
+            r.set_deferred(entering, cx);
+            if let Some(pin) = pin {
+                r.open_file(tab, pin, cx);
+            } else {
+                r.open(tab, cx);
+            }
+            r.set_visible(true, cx);
+        });
+        self.review_focused = true;
+        review.update(cx, |r, cx| r.focus_active(window, cx));
+        self.fit_sidebar(cx);
+        cx.notify();
+    }
+    /// The pane's last tab closed: it slides out, and a tab without its
+    /// chat closes with it.
+    fn close_review(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(review) = self.reviews.remove(&id) else {
+            return;
+        };
+        review.update(cx, |r, cx| r.cache_closed(cx));
+        let chat_hidden = review.read(cx).state.chat_hidden;
+        let ratio = review.read(cx).state.ratio;
+        self.workspace.reviews.remove(&id);
+        if self.workspace.active == Some(id) {
+            self.review_focused = false;
+            if !chat_hidden {
+                // The closing pane stays mounted for its slide-out. Move focus
+                // before it disappears, rather than leaving keys in its editor.
+                self.pending_composer_focus = Some(self.workspace.session_for_pane(id));
+            }
+        }
+        if chat_hidden {
+            // The event has no Window; use the title tabs' close path once
+            // it is available, including project and focus restoration.
+            cx.spawn(async move |this, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(tab) = this.workspace.tab_of(id) else {
+                        return;
+                    };
+                    if this.reviews.contains_key(&id) {
+                        return;
+                    }
+                    if this.workspace.layout(tab).is_split() {
+                        this.close_pane(id, window, cx);
+                    } else {
+                        this.close_tabs(&[id], None, window, cx);
+                    }
+                });
+            })
+            .detach();
+        } else if !cx.reduce_motion() && self.workspace.active == Some(id) {
+            let distance = self.split_width() * ratio;
+            let slide = match self.review_slide.take() {
+                Some((sid, slide, _)) if sid == id => slide.retarget(0., std::time::Instant::now()),
+                _ => PaneSlide::new(ratio, 0., distance),
+            };
+            self.review_slide = Some((id, slide, review));
+        }
+        self.fit_sidebar(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    /// requestAddToChat(text, "plain"): appended to the tab's draft as its
+    /// own paragraph.
+    fn add_to_chat(&mut self, id: i64, text: &str, cx: &mut Context<Self>) {
+        let Some(view) = self.ensure_session(id, cx) else {
+            return;
+        };
+        let input = view.read(cx).input.clone();
+        if input.read(cx).is_composing() {
+            return;
+        }
+        input.update(cx, |input, cx| {
+            let draft = input.content.to_string();
+            let separator = if draft.is_empty() || draft.ends_with("\n\n") {
+                ""
+            } else if draft.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            input.set_text(format!("{draft}{separator}{}\n\n", text.trim()), cx);
+        });
+        self.chat_hidden_off(id, cx);
+        self.pending_composer_focus = Some(id);
+        cx.notify();
+    }
+    fn chat_hidden_off(&mut self, id: i64, cx: &mut Context<Self>) {
+        if let Some(review) = self.reviews.get(&id) {
+            review.update(cx, |r, cx| {
+                if r.state.chat_hidden {
+                    r.state.chat_hidden = false;
+                    cx.emit(crate::review::ReviewEvent::Changed);
+                }
+            });
+        }
+    }
+    /// The session pane's split header: grip, focus dot,
+    /// title and a close button. The header moves the chat independently of
+    /// its review; closing a lone chat leaves the review in the tab.
+    /// `shown` is the review split's progress: the header grows and fades
+    /// with the slide instead of shifting the chat at once.
+    fn split_header(
+        &self,
+        id: i64,
+        shown: f32,
+        in_split: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = self
+            .sessions
+            .get(&id)
+            .map(|s| s.read(cx).display_title())
+            .or_else(|| self.pilot_pane_title(id, cx))
+            .or_else(|| self.terminal_pane_title(id, cx))
+            .unwrap_or_default();
+        let focused = self.workspace.active == Some(id) && !self.review_focused;
+        div()
+            .id(("split-chat-header", id as usize))
+            .debug_selector(move || format!("split-header-{id}"))
+            .h(px(36. * shown))
+            .opacity(shown)
+            .overflow_hidden()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px_2()
+            .border_b_1()
+            .border_color(crate::right_panel::stroke())
+            .cursor(CursorStyle::OpenHand)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.review_focused = false;
+                    this.focus_pane(id, window, cx);
+                    this.pane_drag = Some(PaneDrag {
+                        source: DragSource::Pane(id),
+                        start: event.position,
+                        position: event.position,
+                        active: false,
+                        over: None,
+                    });
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id(("drag-session-pane", id as usize))
+                    .debug_selector(move || format!("drag-session-pane-{id}"))
+                    .role(Role::Button)
+                    .aria_label("Drag to reorder pane")
+                    .w(px(20.))
+                    .h(px(30.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .text_color(content(0.35))
+                    .hover(|s| s.bg(content(0.05)).text_color(content(0.7)))
+                    .child(icon("grip-vertical", 14.)),
+            )
+            .child(
+                div()
+                    .size(px(8.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .when(focused, |d| d.bg(accent_color())),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(content(1.))
+                    .child(title),
+            )
+            .children(
+                [
+                    (SplitDir::Right, "split-right", "Split right"),
+                    (SplitDir::Down, "split-down", "Split down"),
+                ]
+                .map(|(dir, glyph, label)| {
+                    let key = format!("split-pane-{glyph}-{id}");
+                    div()
+                        .id(SharedString::from(key.clone()))
+                        .debug_selector(move || key.clone())
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .group(glyph)
+                        .size(px(20.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(content(0.1)))
+                        .child(
+                            icon(glyph, 13.)
+                                .text_color(content(0.5))
+                                .group_hover(glyph, |s| s.text_color(content(1.))),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.review_focused = false;
+                            this.focus_pane(id, window, cx);
+                            // A terminal splits off a fresh shell; a chat or a
+                            // Pilot, a new session with its provider.
+                            if this.workspace.terminal_panes.contains_key(&id) {
+                                this.split_title_terminal_toward(dir, window, cx);
+                            } else {
+                                this.split_session(dir, cx);
+                            }
+                        }))
+                }),
+            )
+            .child(
+                div()
+                    .id(("close-chat-pane", id as usize))
+                    .role(Role::Button)
+                    .aria_label("Close pane")
+                    .group("close-chat-pane")
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(content(0.1)))
+                    .child(
+                        icon("x", 12.)
+                            .text_color(content(0.5))
+                            .group_hover("close-chat-pane", |s| s.text_color(content(1.))),
+                    )
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if in_split {
+                            this.close_pane(id, window, cx);
+                        } else if let Some(review) = this.reviews.get(&id).cloned() {
+                            this.review_focused = true;
+                            review.update(cx, |r, cx| {
+                                r.state.chat_hidden = true;
+                                r.focus_active(window, cx);
+                                cx.emit(crate::review::ReviewEvent::Changed);
+                            });
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+    fn split_width(&self) -> f32 {
+        self.workspace
+            .active
+            .and_then(|id| self.split_bounds.get(&id))
+            .and_then(AnchorSlot::get)
+            .map_or(800., |b| b.size.width.as_f32())
+    }
+    /// The card's workspace: the active tab's pane tree, or its one session.
+    fn workspace_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(view) = self.app_view_body() {
+            return view;
+        }
+        let Some(id) = self.workspace.active else {
+            return div().size_full().into_any_element();
+        };
+        let tab = self.workspace.tab_of(id).unwrap_or(id);
+        let layout = self.workspace.layout(tab);
+        if layout.is_split() || self.pane_motion.as_ref().is_some_and(|m| m.tab == tab) {
+            return self.pane_tree(tab, layout.leaves(), window, cx);
+        }
+        let hint = self.drop_hint(id);
+        div()
+            .size_full()
+            .relative()
+            .child(self.pane_bounds.layout_probe())
+            .child(self.session_surface(id, None, window, cx))
+            .children(hint)
+            .into_any_element()
+    }
+    /// Absolutely placed panes, sashes on shared edges and a
+    /// drop hint on the pane under a drag.
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    fn pane_tree(
+        &mut self,
+        tab: i64,
+        leaves: Vec<LayoutLeaf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let size = self.pane_bounds.get().map_or((800., 600.), |b| {
+            (b.size.width.as_f32(), b.size.height.as_f32())
+        });
+        let motion = match self.pane_motion.as_ref().filter(|m| m.tab == tab) {
+            Some(motion) => {
+                let (t, done) = motion.slide.at(std::time::Instant::now());
+                if done {
+                    self.pane_motion = None;
+                    // A closed pane waited for its slide out before release.
+                    if !self.closed_panes.is_empty() {
+                        cx.defer_in(window, |this, _, cx| this.update_chat_visibility(cx));
+                    }
+                    None
+                } else {
+                    window.request_animation_frame();
+                    Some(t)
+                }
+            }
+            None => {
+                self.pane_motion = None;
+                None
+            }
+        };
+        let dragging = self
+            .pane_drag
+            .as_ref()
+            .filter(|d| d.active && !matches!(d.source, DragSource::Review(_)))
+            .map(|d| d.source.session());
+        let (header, leaving) = match (motion, self.pane_motion.as_ref()) {
+            (Some(_), Some(m)) => (m.header, m.leaving.clone()),
+            _ => (None, Vec::new()),
+        };
+        let t = motion.unwrap_or(1.);
+        // A sliding pane holds its full size against the edge it rides; its
+        // neighbours rewrap as they give way.
+        let pinned = |leaf: &LayoutLeaf, edge: Edge, surface: AnyElement| {
+            div()
+                .absolute()
+                .w(px(leaf.rect.w * size.0))
+                .h(px(leaf.rect.h * size.1))
+                .map(|d| match edge {
+                    Edge::Left => d.top_0().right_0(),
+                    Edge::Top => d.left_0().bottom_0(),
+                    Edge::Right | Edge::Bottom => d.top_0().left_0(),
+                })
+                .flex()
+                .flex_col()
+                .child(surface)
+        };
+        let frame = |id: i64, rect: Rect| {
+            div()
+                .id(("pane", id as usize))
+                .debug_selector(move || format!("pane-{id}"))
+                .absolute()
+                .left(gpui::relative(rect.x))
+                .top(gpui::relative(rect.y))
+                .w(gpui::relative(rect.w))
+                .h(gpui::relative(rect.h))
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .border_color(crate::right_panel::stroke())
+                .when(rect.x > 0.001, |d| d.border_l_1())
+                .when(rect.y > 0.001, |d| d.border_t_1())
+        };
+        let mut panes = Vec::with_capacity(leaves.len() + leaving.len());
+        for leaf in &leaves {
+            let id = leaf.id;
+            let (rect, entering) = match (motion, self.pane_motion.as_ref()) {
+                (Some(t), Some(m)) => (
+                    m.from
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(leaf.rect)
+                        .lerp(leaf.rect, t),
+                    m.entering.get(&id).copied(),
+                ),
+                _ => (leaf.rect, None),
+            };
+            // A pane with its review keeps its header either way.
+            let shown = if entering.is_some() || self.review_for(id, cx).is_some() {
+                1.
+            } else {
+                match header {
+                    Some(true) => t,
+                    Some(false) => 1. - t,
+                    None => 1.,
+                }
+            };
+            // Once the last neighbour has left, render the lone-pane header
+            // state on this frame too, rather than flashing a full header.
+            let split = (leaves.len() > 1 || motion.is_some()).then_some(shown);
+            let surface = self.session_surface(id, split, window, cx);
+            let content = match entering {
+                Some(edge) => pinned(leaf, edge, surface),
+                None => div().size_full().flex().flex_col().child(surface),
+            };
+            panes.push(
+                frame(id, rect)
+                    .when(
+                        dragging == Some(id)
+                            && self
+                                .workspace
+                                .reviews
+                                .get(&id)
+                                .is_none_or(|r| r.chat_hidden),
+                        |d| d.opacity(0.4),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
+                    )
+                    .child(content)
+                    .children(self.drop_hint(id))
+                    .into_any_element(),
+            );
+        }
+        // Leaving panes paint over the neighbours growing into their room.
+        for (leaf, edge, to) in &leaving {
+            let surface = self.session_surface(leaf.id, Some(1.), window, cx);
+            panes.push(
+                frame(leaf.id, leaf.rect.lerp(*to, t))
+                    .opacity(1. - 0.5 * t)
+                    .child(pinned(leaf, *edge, surface))
+                    .into_any_element(),
+            );
+        }
+        let sashes = if motion.is_some() {
+            Vec::new()
+        } else {
+            self.workspace.layout(tab).sashes()
+        };
+        div()
+            .id("pane-tree")
+            .size_full()
+            .relative()
+            .child(self.pane_bounds.layout_probe())
+            .children(panes)
+            .children(sashes.into_iter().map(|sash| {
+                let row = sash.dir == SplitDir::Right;
+                let g = sash.group;
+                let key = sash.path.iter().fold(sash.index, |k, ix| k * 31 + ix + 1);
+                div()
+                    .id(("pane-sash", key))
+                    .debug_selector(move || format!("pane-sash-{key}"))
+                    .group("resize-handle")
+                    .role(Role::Splitter)
+                    .aria_label("Resize panes")
+                    .absolute()
+                    .map(|d| {
+                        if row {
+                            d.left(gpui::relative(g.x + sash.boundary * g.w))
+                                .top(gpui::relative(g.y))
+                                .h(gpui::relative(g.h))
+                                .ml(px(-5.5))
+                                .w(px(12.))
+                                .cursor(CursorStyle::ResizeLeftRight)
+                        } else {
+                            d.top(gpui::relative(g.y + sash.boundary * g.h))
+                                .left(gpui::relative(g.x))
+                                .w(gpui::relative(g.w))
+                                .mt(px(-5.5))
+                                .h(px(12.))
+                                .cursor(CursorStyle::ResizeUpDown)
+                        }
+                    })
+                    .map(|d| {
+                        let drag = self
+                            .pane_sash
+                            .as_ref()
+                            .filter(|drag| drag.path == sash.path && drag.index == sash.index);
+                        let snapped = drag.is_some_and(|drag| drag.snapped);
+                        d.child(resize_border(row, drag.is_some()))
+                            .when(snapped, |d| d.child(sash_snap_line(row)))
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            // A double-click evens out the two panes.
+                            if event.click_count == 2 {
+                                this.pane_sash = None;
+                                if let Some(middle) = this
+                                    .workspace
+                                    .sash_snaps(tab, &sash.path, sash.index)
+                                    .first()
+                                {
+                                    this.workspace
+                                        .place_sash(tab, &sash.path, sash.index, *middle);
+                                    this.persist(cx);
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            this.pane_sash = Some(SashDrag {
+                                tab,
+                                path: sash.path.clone(),
+                                index: sash.index,
+                                dir: sash.dir,
+                                group: g,
+                                snapped: false,
+                            });
+                        }),
+                    )
+            }))
+            .into_any_element()
+    }
+    /// PaneDropHint: half the pane washed toward the edge it will take.
+    fn drop_hint(&self, id: i64) -> Option<AnyElement> {
+        let drag = self.pane_drag.as_ref().filter(|d| d.active)?;
+        let (target, edge) = drag.over?;
+        if target != id {
+            return None;
+        }
+        let wash = div().absolute().bg(accent_color()).opacity(0.15);
+        let line = div().absolute().bg(accent_color());
+        let (wash, line) = match edge {
+            Edge::Left => (
+                wash.top_0().bottom_0().left_0().w_1_2(),
+                line.top_0().bottom_0().left_0().w(px(2.)),
+            ),
+            Edge::Right => (
+                wash.top_0().bottom_0().right_0().w_1_2(),
+                line.top_0().bottom_0().right_0().w(px(2.)),
+            ),
+            Edge::Top => (
+                wash.left_0().right_0().top_0().h_1_2(),
+                line.left_0().right_0().top_0().h(px(2.)),
+            ),
+            Edge::Bottom => (
+                wash.left_0().right_0().bottom_0().h_1_2(),
+                line.left_0().right_0().bottom_0().h(px(2.)),
+            ),
+        };
+        let review_ratio = (drag.source == DragSource::Pane(id))
+            .then(|| self.workspace.reviews.get(&id))
+            .flatten()
+            .filter(|state| !state.chat_hidden)
+            .map(|state| state.ratio);
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .when_some(review_ratio, |d, ratio| {
+                    d.left(gpui::relative(1. - ratio)).w(gpui::relative(ratio))
+                })
+                .child(wash)
+                .child(line)
+                .into_any_element(),
+        )
+    }
+    /// One session's surface: its chat, with its review pane beside it.
+    /// `split` is the split header's progress while this is a pane of a
+    /// split tab; None for a tab's lone session.
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    fn session_surface(
+        &mut self,
+        id: i64,
+        split: Option<f32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.workspace.pilot_panes.contains_key(&id) {
+            return self.pilot_pane_surface(id, split, cx);
+        }
+        if self.workspace.terminal_panes.contains_key(&id) {
+            return self.terminal_pane_surface(id, split, cx);
+        }
+        let in_split = split.is_some();
+        let chat = self.sessions.get(&id).cloned();
+        let now = std::time::Instant::now();
+        let sliding = self
+            .review_slide
+            .as_ref()
+            .filter(|(sid, _, _)| *sid == id)
+            .map(|(_, slide, review)| {
+                let (width, done) = slide.at(now);
+                (width, done, slide.opening(), review.clone())
+            });
+        // A completed close must use the same surface as the next frame.
+        // Keeping the removed review here would retain its collapsing header
+        // and change the layout again on the following redraw.
+        let sliding = match sliding {
+            Some((_, true, _, _)) => {
+                self.review_slide = None;
+                None
+            }
+            sliding => sliding,
+        };
+        let review = sliding
+            .as_ref()
+            .map(|(_, _, _, review)| review.clone())
+            .or_else(|| self.review_for(id, cx));
+        if let Some(chat) = &chat {
+            let beside = in_split || review.is_some();
+            chat.update(cx, |session, cx| session.set_beside_pane(beside, cx));
+        }
+        let Some(review) = review else {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .when_some(split.filter(|p| *p > 0.), |d, p| {
+                    d.child(self.split_header(id, p, true, cx))
+                })
+                .child(self.chat_with_background(id, chat, cx))
+                .into_any_element();
+        };
+        let state = review.read(cx).state.clone();
+        let (ratio, deferred) = match sliding {
+            Some((width, _, opening, _)) => {
+                window.request_animation_frame();
+                (width, opening)
+            }
+            None => (state.ratio, false),
+        };
+        // Mount the body once the pane has arrived; cold file reads and diff
+        // construction cannot compete with its opening frames.
+        review.update(cx, |r, cx| {
+            r.set_visible(true, cx);
+            r.set_deferred(deferred, cx);
+        });
+        self.drawn_reviews.push(review.entity_id());
+        let chat_hidden = state.chat_hidden;
+        let header = if in_split {
+            1.
+        } else if state.ratio > 0. {
+            (ratio / state.ratio).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let header_shown = split.unwrap_or(header);
+        let ratio = if chat_hidden { 1. } else { ratio.clamp(0., 1.) };
+        let bounds = self.split_bounds.entry(id).or_default().clone();
+        let full_width = bounds
+            .get()
+            .map_or(600., |b| b.size.width.as_f32() * state.ratio);
+        let dragging = self.review_drag && self.workspace.active == Some(id);
+        let moving = self
+            .pane_drag
+            .as_ref()
+            .is_some_and(|d| d.active && d.source == DragSource::Review(id));
+        let moving_chat = self
+            .pane_drag
+            .as_ref()
+            .is_some_and(|d| d.active && d.source == DragSource::Pane(id));
+        let sliding_now = self
+            .review_slide
+            .as_ref()
+            .is_some_and(|(sid, _, _)| *sid == id);
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .child(bounds.layout_probe())
+            .when(!chat_hidden, |d| {
+                d.child(
+                    div()
+                        .h_full()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .when(moving_chat, |d| d.opacity(0.4))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                if this.review_focused {
+                                    this.review_focused = false;
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child(self.split_header(id, header_shown, in_split, cx))
+                        .child(self.chat_with_background(id, chat, cx)),
+                )
+            })
+            .child(
+                div()
+                    .id(("review-frame", id as usize))
+                    .debug_selector(|| "review-frame".into())
+                    .relative()
+                    .h_full()
+                    .flex_shrink_0()
+                    .w(gpui::relative(ratio))
+                    .overflow_hidden()
+                    .when(moving, |d| d.opacity(0.4))
+                    .when(!chat_hidden, |d| {
+                        d.border_l_1().border_color(crate::right_panel::stroke())
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if !this.review_focused {
+                                this.review_focused = true;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    // Ride the moving leading edge at a fixed layout width.
+                    // Pinning to the outer right edge would only uncover the
+                    // contents, losing the slide React gives the whole surface.
+                    .map(|d| {
+                        // The same progress drives both directions, so a
+                        // reversal cannot flash from a faded exit to opaque.
+                        let d = d.opacity(if moving { header * 0.4 } else { header });
+                        let review = review.cached(StyleRefinement::default().size_full());
+                        if sliding_now && !chat_hidden {
+                            d.child(
+                                div()
+                                    .id("review-content")
+                                    .debug_selector(|| "review-content".into())
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .h_full()
+                                    .w(px(full_width))
+                                    .child(review),
+                            )
+                        } else {
+                            d.child(div().id("review-content").size_full().child(review))
+                        }
+                    }),
+            )
+            .when(!chat_hidden && !sliding_now, |d| {
+                d.child(
+                    div()
+                        .id(("review-sash", id as usize))
+                        .group("resize-handle")
+                        .role(Role::Splitter)
+                        .aria_label("Resize panes")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(gpui::relative(1. - ratio))
+                        .ml(px(-5.5))
+                        .w(px(12.))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .child(resize_border(true, dragging))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.focus_pane(id, window, cx);
+                                this.review_drag = true;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+    fn drag_review(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.review_drag {
+            return;
+        }
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.review_drag = false;
+            self.persist(cx);
+            return;
+        }
+        let bounds = self
+            .workspace
+            .active
+            .and_then(|id| self.split_bounds.get(&id))
+            .and_then(AnchorSlot::get);
+        let (Some(bounds), Some(review)) = (bounds, self.active_review(cx)) else {
+            return;
+        };
+        let width = bounds.size.width.as_f32().max(1.);
+        let ratio = (1. - (event.position.x - bounds.left()).as_f32() / width).clamp(0.15, 0.85);
+        review.update(cx, |r, cx| {
+            r.state.ratio = ratio;
+            cx.notify();
+        });
+        cx.notify();
+    }
+    /// The narrowest chat column the active tab would have, with or without
+    /// the sidebar: each pane's share of the card, less its review.
+    fn narrowest_chat(&self, sidebar: bool, cx: &App) -> f32 {
+        // The card's inset and border.
+        let mut main = self.viewport_width - 10.;
+        if sidebar {
+            main -= self.workspace.sidebar_width;
+        }
+        if self.right_panel_shown(cx) {
+            main -= self.right_panel_width();
+            if !self.workspace.boxy_layout() {
+                main -= layout::SIDE_CARD_ROOM;
+            }
+        }
+        if self.pilot_active(cx) {
+            return main;
+        }
+        if let Some(dock) = self.workspace.docks.get(&self.workspace.project)
+            && dock.open
+            && !dock.side.vertical()
+        {
+            main -= dock.size;
+        }
+        let Some(tab) = self
+            .workspace
+            .active_tab()
+            .filter(|_| !self.app_view_open())
+        else {
+            return main;
+        };
+        self.workspace
+            .layout(tab)
+            .leaves()
+            .iter()
+            .map(|leaf| {
+                let width = leaf.rect.w * main;
+                let review = self
+                    .reviews
+                    .get(&leaf.id)
+                    .map(|r| r.read(cx).state.clone())
+                    .or_else(|| self.workspace.reviews.get(&leaf.id).cloned())
+                    .filter(|r| !r.tabs.is_empty());
+                match review {
+                    Some(r) if r.chat_hidden => f32::INFINITY,
+                    Some(r) => width * (1. - r.ratio),
+                    None => width,
+                }
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+    /// A panel or pane that would squeeze a chat below a readable width
+    /// collapses the sidebar as it opens. A sidebar collapsed that way comes
+    /// back once there is room again; one the user hid stays hidden.
+    fn fit_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.workspace.sidebar_visible {
+            if self.narrowest_chat(true, cx) < MIN_CHAT_WIDTH {
+                self.set_sidebar_visible(false, cx);
+                self.sidebar_auto_hidden = true;
+            }
+        } else if self.sidebar_auto_hidden && self.narrowest_chat(true, cx) >= MIN_CHAT_WIDTH {
+            self.set_sidebar_visible(true, cx);
+            self.sidebar_auto_hidden = false;
+        }
+    }
+    /// Refit the sidebar whenever the room around the chats changes, however
+    /// it changed: a window resize, a tab or project switch, a review or pane
+    /// closed from inside, a panel's slide settling. Room is measured without
+    /// the sidebar so showing or hiding it by hand never counts as a change,
+    /// and drags refit once they let go.
+    fn refit_sidebar_to_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.resize.is_some()
+            || self.right_resize.is_some()
+            || self.review_drag
+            || self.pane_sash.is_some()
+            || self.dock_resize.is_some()
+        {
+            return;
+        }
+        let room = self.narrowest_chat(false, cx).round() as i32;
+        if self.sidebar_fitted_room.replace(room) == Some(room) {
+            return;
+        }
+        let this = cx.entity();
+        window.defer(cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                let visible = this.workspace.sidebar_visible;
+                this.fit_sidebar(cx);
+                if visible != this.workspace.sidebar_visible {
+                    this.persist(cx);
+                    cx.notify();
+                }
+            });
+        });
+    }
+    /// newTerminalCwd: the focused session's worktree, else its folder, else
+    /// the project.
+    fn terminal_cwd(&self, cx: &App) -> String {
+        self.workspace
+            .active
+            .and_then(|id| self.sessions.get(&id))
+            .map(|view| {
+                let view = view.read(cx);
+                view.settings
+                    .worktree_cwd
+                    .clone()
+                    .unwrap_or_else(|| view.summary.cwd.clone())
+            })
+            .unwrap_or_else(|| self.working_copy().to_owned())
+    }
+    /// A dock terminal at `cwd`, with `env` set on top of Gespan's own.
+    fn spawn_terminal(
+        &mut self,
+        cwd: String,
+        env: &[(String, String)],
+        cx: &mut Context<Self>,
+    ) -> Entity<Terminal> {
+        let terminal = cx.new(|cx| Terminal::new(cwd, env, cx));
+        self.observe_terminal(&terminal, cx);
+        terminal
+    }
+    /// A terminal running `command` instead of the login shell.
+    fn spawn_command_terminal(
+        &mut self,
+        cwd: String,
+        command: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<Terminal> {
+        let terminal = cx.new(|cx| Terminal::running(cwd, command, cx));
+        self.observe_terminal(&terminal, cx);
+        terminal
+    }
+    fn observe_terminal(&mut self, terminal: &Entity<Terminal>, cx: &mut Context<Self>) {
+        self.observations.push(
+            cx.subscribe(terminal, |this, _, event: &TerminalEvent, cx| {
+                if let TerminalEvent::OpenWebLink(url) = event {
+                    this.open_thread_link(None, url.clone(), cx);
+                }
+                cx.notify()
+            }),
+        );
+    }
+    /// A restored dock reopens its tabs as fresh shells once it is shown.
+    fn ensure_terminals(&mut self, project: &str, cx: &mut Context<Self>) {
+        if project.starts_with("remote://") {
+            return;
+        }
+        let Some(dock) = self.workspace.docks.get(project) else {
+            return;
+        };
+        let wanted = dock.terminals.clone();
+        let have = self.terminals.get(project).map_or(0, Vec::len);
+        for cwd in wanted.into_iter().skip(have) {
+            let terminal = self.spawn_terminal(cwd, &[], cx);
+            self.terminals
+                .entry(project.to_owned())
+                .or_default()
+                .push(terminal);
+        }
+    }
+    /// The focused terminal of the current project's dock.
+    fn dock_focused(&self, window: &Window, cx: &App) -> Option<usize> {
+        self.terminals
+            .get(&self.workspace.project)?
+            .iter()
+            .position(|t| t.focus_handle(cx).contains_focused(window, cx))
+    }
+    fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = &self.workspace.project;
+        if let Some(dock) = self.workspace.docks.get(project)
+            && let Some(terminal) = self.terminals.get(project).and_then(|t| t.get(dock.active))
+        {
+            let focus = terminal.focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+    }
+    fn slide_dock(&mut self, open: bool, cx: &mut Context<Self>) {
+        let project = self.workspace.project.clone();
+        let Some(size) = self.workspace.docks.get(&project).map(|d| d.size) else {
+            return;
+        };
+        if cx.reduce_motion() {
+            self.dock_slide = None;
+            return;
+        }
+        let to = if open { 1. } else { 0. };
+        self.dock_slide = Some((
+            project.clone(),
+            match self.dock_slide.take() {
+                Some((p, slide)) if p == project => slide.retarget(to, std::time::Instant::now()),
+                _ => PaneSlide::new(1. - to, to, size),
+            },
+        ));
+    }
+    /// Terminal: New (cmd-`): another terminal in the project's dock, which
+    /// opens if it was hidden.
+    fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_terminal_in(None, window, cx)
+    }
+    /// A new dock terminal in `cwd`, or where Terminal: New opens one.
+    fn new_terminal_in(
+        &mut self,
+        cwd: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.project.starts_with("remote://") {
+            self.error = Some("Terminals are not available on remote projects.".into());
+            cx.notify();
+            return;
+        }
+        if self.app_view_open() {
+            return;
+        }
+        let project = self.workspace.project.clone();
+        let cwd = cwd.unwrap_or_else(|| self.terminal_cwd(cx));
+        let was_open = self
+            .workspace
+            .docks
+            .get(&project)
+            .is_some_and(|d| d.open && !d.terminals.is_empty());
+        self.ensure_terminals(&project, cx);
+        let viewport = self.viewport();
+        let dock = self.workspace.docks.entry(project.clone()).or_default();
+        dock.size = dock.side.clamp(dock.size, viewport);
+        let added = dock.add(cwd.clone());
+        self.dock_tab_scroll.scroll_to_item(added);
+        let terminal = self.spawn_terminal(cwd, &[], cx);
+        self.terminals.entry(project).or_default().push(terminal);
+        if self.terminal_in_panel(cx) {
+            if let Some(dock) = self.workspace.docks.get_mut(&self.workspace.project) {
+                dock.open = false;
+            }
+            self.show_panel_terminal(window, cx);
+            self.persist(cx);
+            return;
+        }
+        if !was_open {
+            self.slide_dock(true, cx);
+        }
+        self.focus_terminal(window, cx);
+        self.fit_sidebar(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    /// Terminal: Toggle (cmd-j).
+    fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.project.starts_with("remote://") {
+            self.error = Some("Terminals are not available on remote projects.".into());
+            cx.notify();
+            return;
+        }
+        if self.terminal_in_panel(cx) {
+            if self.panel_terminal_shown(cx) {
+                self.set_right_panel_open(false, window, cx);
+            } else {
+                self.show_panel_terminal(window, cx);
+            }
+            return;
+        }
+        let project = self.workspace.project.clone();
+        let Some(dock) = self
+            .workspace
+            .docks
+            .get_mut(&project)
+            .filter(|d| !d.terminals.is_empty())
+        else {
+            self.new_terminal(window, cx);
+            return;
+        };
+        dock.open = !dock.open;
+        let open = dock.open;
+        self.slide_dock(open, cx);
+        if open {
+            self.ensure_terminals(&project, cx);
+            self.focus_terminal(window, cx);
+        } else if self.dock_focused(window, cx).is_some() {
+            self.focus_active(window, cx);
+        }
+        self.fit_sidebar(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    fn select_terminal(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dock) = self.workspace.docks.get_mut(&self.workspace.project) {
+            dock.active = ix.min(dock.terminals.len().saturating_sub(1));
+            self.dock_tab_scroll.scroll_to_item(dock.active);
+        }
+        self.focus_terminal(window, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    /// confirmCloseTerminal: a terminal running something asks first.
+    fn close_terminal(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.workspace.project.clone();
+        let Some(terminal) = self
+            .terminals
+            .get(&project)
+            .and_then(|t| t.get(ix))
+            .cloned()
+        else {
+            return;
+        };
+        let (process, label) = {
+            let t = terminal.read(cx);
+            (t.foreground.clone(), project_name(&t.cwd))
+        };
+        // The panel's last terminal stays: closing it hides the panel, and
+        // stops whatever it was running.
+        if self.terminal_in_panel(cx) && self.terminals.get(&project).is_some_and(|t| t.len() == 1)
+        {
+            let Some(process) = process else {
+                self.set_right_panel_open(false, window, cx);
+                return;
+            };
+            let answer = window.prompt(
+                gpui::PromptLevel::Warning,
+                &format!("\"{process}\" is still running in {label}. Stop it and close the panel?"),
+                None,
+                &["Stop", "Cancel"],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if matches!(answer.await, Ok(0)) {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        terminal.update(cx, |t, cx| t.stop_foreground(cx));
+                        this.set_right_panel_open(false, window, cx);
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+        let Some(process) = process else {
+            self.remove_terminal(&project, ix, window, cx);
+            return;
+        };
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            &format!("\"{process}\" is still running in {label}. Close this terminal anyway?"),
+            None,
+            &["Close", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if matches!(answer.await, Ok(0)) {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if let Some(ix) = this
+                        .terminals
+                        .get(&project)
+                        .and_then(|t| t.iter().position(|e| *e == terminal))
+                    {
+                        this.remove_terminal(&project, ix, window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+    fn remove_terminal(
+        &mut self,
+        project: &str,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let had_focus = self.dock_focused(window, cx).is_some();
+        if let Some(live) = self.terminals.get_mut(project)
+            && ix < live.len()
+        {
+            live.remove(ix);
+        }
+        let Some(dock) = self.workspace.docks.get_mut(project) else {
+            return;
+        };
+        if !dock.close(ix) {
+            // The last terminal closes the dock; it slides shut empty.
+            dock.open = false;
+            self.slide_dock(false, cx);
+            if had_focus {
+                self.focus_active(window, cx);
+            }
+            self.fit_sidebar(cx);
+        } else if had_focus {
+            self.focus_terminal(window, cx);
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+    fn set_dock_side(&mut self, side: DockSide, cx: &mut Context<Self>) {
+        let viewport = self.viewport();
+        if let Some(dock) = self.workspace.docks.get_mut(&self.workspace.project) {
+            dock.set_side(side);
+            dock.size = side.clamp(dock.size, viewport);
+        }
+        self.dock_slide = None;
+        self.fit_sidebar(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    fn viewport(&self) -> (f32, f32) {
+        (self.viewport_width, self.viewport_height)
+    }
+    fn drag_dock(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((start, size)) = self.dock_resize else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.release_resizes(cx);
+            return;
+        }
+        let Some(dock) = self.workspace.docks.get(&self.workspace.project) else {
+            return;
+        };
+        let at = if dock.side.vertical() {
+            event.position.y.as_f32()
+        } else {
+            event.position.x.as_f32()
+        };
+        let delta = at - start;
+        let signed = if matches!(dock.side, DockSide::Bottom | DockSide::Right) {
+            -delta
+        } else {
+            delta
+        };
+        let target = ResizeTarget::Dock(self.workspace.project.clone());
+        self.drag_resize(target, size + signed, cx);
+    }
+    /// The project's terminal dock on its side of the
+    /// workspace. Opening or closing slides the track while the terminal
+    /// keeps its full size and rides the moving edge, so it fits once.
+    fn with_dock(
+        &mut self,
+        body: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let project = self.workspace.project.clone();
+        // Other projects' docks stop polling for their foreground commands.
+        // A hidden dock keeps polling for the footer's running-terminal chip.
+        for (path, live) in &self.terminals {
+            let shown = *path == project && !self.app_view_open();
+            for terminal in live {
+                terminal.update(cx, |t, _| t.visible = shown);
+            }
+        }
+        // The right panel's Terminal tab hosts the shells instead.
+        if self.terminal_in_panel(cx) {
+            return body;
+        }
+        let Some(dock) = self.workspace.docks.get(&project).cloned() else {
+            return body;
+        };
+        let progress = match self.dock_slide.as_ref().filter(|(p, _)| *p == project) {
+            Some((_, slide)) => {
+                let (t, done) = slide.at(std::time::Instant::now());
+                if done {
+                    self.dock_slide = None;
+                    None
+                } else {
+                    window.request_animation_frame();
+                    Some(t)
+                }
+            }
+            None => None,
+        };
+        let shown = (dock.open || progress.is_some()) && !self.app_view_open();
+        if !shown {
+            return body;
+        }
+        self.ensure_terminals(&project, cx);
+        let size = dock.size;
+        let track = size * progress.unwrap_or(1.);
+        let vertical = dock.side.vertical();
+        let leading = matches!(dock.side, DockSide::Top | DockSide::Left);
+        let surface = div()
+            .absolute()
+            .flex()
+            .flex_col()
+            .map(|d| {
+                if vertical {
+                    d.left_0().w_full().h(px(size))
+                } else {
+                    d.top_0().h_full().w(px(size))
+                }
+            })
+            .map(|d| match dock.side {
+                DockSide::Top => d.bottom_0(),
+                DockSide::Left => d.right_0(),
+                DockSide::Bottom => d.top_0(),
+                DockSide::Right => d.left_0(),
+            })
+            .child(self.dock_header(&dock, false, window, cx))
+            .child(
+                div().flex_1().min_h_0().min_w_0().children(
+                    self.terminals
+                        .get(&project)
+                        .and_then(|t| t.get(dock.active))
+                        .cloned(),
+                ),
+            );
+        let sash = div()
+            .id("terminal-dock-sash")
+            .debug_selector(|| "terminal-dock-sash".into())
+            .group("resize-handle")
+            .role(Role::Splitter)
+            .aria_label("Resize terminal")
+            .absolute()
+            .child(resize_border(!vertical, self.dock_resize.is_some()))
+            .map(|d| match dock.side {
+                DockSide::Bottom => d.bottom(px(track - 3.5)).left_0().right_0().h(px(6.)),
+                DockSide::Top => d.top(px(track - 3.5)).left_0().right_0().h(px(6.)),
+                DockSide::Left => d.left(px(track - 3.5)).top_0().bottom_0().w(px(6.)),
+                DockSide::Right => d.right(px(track - 3.5)).top_0().bottom_0().w(px(6.)),
+            })
+            .cursor(if vertical {
+                CursorStyle::ResizeUpDown
+            } else {
+                CursorStyle::ResizeLeftRight
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    // A double click restores the side's default size.
+                    if event.click_count == 2 {
+                        if let Some(dock) = this.workspace.docks.get_mut(&this.workspace.project) {
+                            dock.size = dock.side.default_size();
+                        }
+                        this.persist(cx);
+                        cx.notify();
+                        return;
+                    }
+                    let at = if vertical {
+                        event.position.y.as_f32()
+                    } else {
+                        event.position.x.as_f32()
+                    };
+                    this.dock_resize = Some((at, size));
+                }),
+            );
+        let frame = div()
+            .id("terminal-dock")
+            .debug_selector(|| "terminal-dock".into())
+            .role(Role::Region)
+            .aria_label("Terminal")
+            .relative()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .border_color(crate::right_panel::stroke())
+            .map(|d| match dock.side {
+                DockSide::Bottom => d.border_t_1(),
+                DockSide::Top => d.border_b_1(),
+                DockSide::Left => d.border_r_1(),
+                DockSide::Right => d.border_l_1(),
+            })
+            .map(|d| {
+                if vertical {
+                    d.w_full().h(px(track))
+                } else {
+                    d.h_full().w(px(track))
+                }
+            })
+            .child(surface);
+        let main = div().flex_1().min_w_0().min_h_0().child(body);
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .when(vertical, |d| d.flex_col())
+            .map(|d| {
+                if leading {
+                    d.child(frame).child(main)
+                } else {
+                    d.child(main).child(frame)
+                }
+            })
+            // Paint the full hit area above both surfaces, outside the dock's clip.
+            .when(progress.is_none(), |d| d.child(sash))
+            .into_any_element()
+    }
+    /// A click anywhere in a pane focuses it (PaneTree's onFocus).
+    fn focus_pane(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workspace.review_owners.contains_key(&id) {
+            self.open_file_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.pilot_panes.contains_key(&id) {
+            if self.workspace.active != Some(id) {
+                self.open_pilot_pane(id, window, cx);
+            }
+            return;
+        }
+        if self.workspace.terminal_panes.contains_key(&id) {
+            self.open_terminal_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.active == Some(id) {
+            return;
+        }
+        self.navigation_revision += 1;
+        self.history.record(id);
+        self.workspace.open(id);
+        if let Some(view) = self.sessions.get(&id) {
+            self.workspace.project = view.read(cx).summary.cwd.clone();
+            self.workspace
+                .project_focus
+                .insert(self.workspace.project.clone(), id);
+            view.update(cx, |v, cx| v.load(cx));
+            self.record_worktree_session(id, cx);
+        }
+        if !self.review_focused {
+            self.focus_active(window, cx);
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+    /// A session whose pane or tab closed stops dictating, even when the
+    /// active session stays the same.
+    pub(super) fn leave_closed_dictation(&self, cx: &mut Context<Self>) {
+        let open = self.workspace.open_sessions();
+        let closed: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(id, _)| !open.contains(id))
+            .map(|(_, view)| view.read(cx).dictation.clone())
+            .collect();
+        for dictation in closed {
+            dictation.update(cx, |d, cx| d.leave(cx));
+        }
+    }
+    /// Close one pane of a split tab; the tab's only pane closes the tab.
+    fn close_pane(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .workspace
+            .tab_of(id)
+            .is_some_and(|tab| self.workspace.layout(tab).is_split())
+        {
+            self.close(id, window, cx);
+            return;
+        }
+        self.confirm_close_terminal_panes(&[id], window, cx, move |this, window, cx| {
+            this.finish_close_pane(id, window, cx);
+        });
+    }
+    fn finish_close_pane(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.workspace.active;
+        let before = self.active_leaves();
+        let threads = self.shown_threads();
+        if !self.workspace.close_pane(id) {
+            self.close(id, window, cx);
+            return;
+        }
+        self.close_left_threads_browser_tabs(threads, cx);
+        self.history
+            .prune(&self.workspace.open_sessions(), self.workspace.active);
+        self.leave_closed_dictation(cx);
+        self.closed_panes.insert(id);
+        self.navigation_revision += 1;
+        self.begin_pane_motion(before, cx);
+        self.fit_sidebar(cx);
+        // A Pilot left alone becomes its tab again, and shows when focused.
+        self.settle_pilot_panes(window, cx);
+        if self.pilot_active(cx) {
+            return;
+        }
+        if self.workspace.active != active {
+            if let Some(active) = self.workspace.active {
+                self.open(active, window, cx);
+            }
+        } else {
+            self.persist(cx);
+            cx.notify();
+        }
+    }
+    /// cmd-d / shift-cmd-d: a new session beside the focused pane, with the
+    /// focused session's provider.
+    fn split_session(&mut self, dir: SplitDir, cx: &mut Context<Self>) {
+        if self.app_view_open() || self.workspace.active.is_none() {
+            return;
+        }
+        let kind = self
+            .workspace
+            .active
+            .and_then(|id| self.sessions.get(&id))
+            .map_or(Kind::FALLBACK, |s| {
+                Kind::from_id(&s.read(cx).summary.provider)
+            });
+        let navigation_revision = self.navigation_revision;
+        let target = self.workspace.active;
+        let store = self.store.clone();
+        let cwd = self.workspace.project.clone();
+        let worktree = target.and_then(|id| {
+            let path = self.session_working_copy(id, cx);
+            (gespan_core::files::path_key(path) != gespan_core::files::path_key(&cwd)).then(|| {
+                crate::worktree_switcher::WorktreeFocus {
+                    path: path.into(),
+                    branch: self.worktree_focus.get(&cwd).and_then(|f| f.branch.clone()),
+                }
+            })
+        });
+        let worktree_cwd = worktree.as_ref().map(|f| f.path.clone());
+        let work = cx.background_executor().spawn(async move {
+            let store = locked(&store)?;
+            let summary = store.create(kind.id(), &cwd)?;
+            if worktree_cwd.is_some() {
+                store.save_agent_settings(
+                    summary.id,
+                    &gespan_core::agent::Settings {
+                        worktree_cwd,
+                        ..Default::default()
+                    },
+                )?;
+            }
+            Ok::<_, String>(summary)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(summary) => {
+                    let id = summary.id;
+                    this.add(summary, cx);
+                    this.seed_worktree(id, worktree.as_ref(), cx);
+                    this.order.retain(|s| *s != id);
+                    this.order.insert(0, id);
+                    if this.navigation_revision != navigation_revision
+                        || this.workspace.active != target
+                    {
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                        return;
+                    }
+                    let before = this.active_leaves();
+                    this.workspace.split(id, dir);
+                    this.begin_pane_motion(before, cx);
+                    this.fit_sidebar(cx);
+                    this.activate_session(id, window, cx);
+                }
+                Err(error) => {
+                    this.error = Some(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    fn focus_neighbor(&mut self, dir: Edge, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.workspace.neighbor(dir) {
+            self.review_focused = false;
+            self.open(id, window, cx);
+        }
+    }
+    fn active_leaves(&self) -> Vec<LayoutLeaf> {
+        self.workspace
+            .active_tab()
+            .map(|tab| self.workspace.layout(tab).leaves())
+            .unwrap_or_default()
+    }
+    /// Animate the active tab from `before` to its current tree. New panes
+    /// enter from the outer edge they sit on, or open from their middle.
+    fn begin_pane_motion(&mut self, before: Vec<LayoutLeaf>, cx: &mut Context<Self>) {
+        let Some(tab) = self.workspace.active_tab() else {
+            return;
+        };
+        let after = self.workspace.layout(tab).leaves();
+        if cx.reduce_motion() || (after.len() < 2 && before.len() < 2) || before.is_empty() {
+            self.pane_motion = None;
+            return;
+        }
+        let (width, height) = self.pane_bounds.get().map_or((800., 600.), |b| {
+            (b.size.width.as_f32(), b.size.height.as_f32())
+        });
+        let mut from = HashMap::new();
+        let mut entering = HashMap::new();
+        let mut travel: f32 = 0.;
+        for leaf in &after {
+            let start = match before.iter().find(|b| b.id == leaf.id) {
+                Some(old) => old.rect,
+                None => {
+                    let (edge, start) = enter_from(leaf);
+                    entering.insert(leaf.id, edge);
+                    start
+                }
+            };
+            travel = travel.max(
+                ((start.w - leaf.rect.w).abs() * width)
+                    .max((start.h - leaf.rect.h).abs() * height)
+                    .max((start.x - leaf.rect.x).abs() * width)
+                    .max((start.y - leaf.rect.y).abs() * height),
+            );
+            from.insert(leaf.id, start);
+        }
+        // A closed pane slides back out the way a new one comes in. One that
+        // moved to another tab is shown there instead.
+        let open = self.workspace.open_sessions();
+        let leaving: Vec<_> = before
+            .iter()
+            .filter(|old| {
+                !after.iter().any(|leaf| leaf.id == old.id)
+                    && !open.contains(&old.id)
+                    && self.sessions.contains_key(&old.id)
+            })
+            .map(|old| {
+                let (edge, to) = enter_from(old);
+                travel = travel.max((old.rect.w * width).max(old.rect.h * height) * 0.5);
+                (*old, edge, to)
+            })
+            .collect();
+        if travel < 1. {
+            self.pane_motion = None;
+            return;
+        }
+        let header = match (before.len() > 1, after.len() > 1) {
+            (false, true) => Some(true),
+            (true, false) => Some(false),
+            _ => None,
+        };
+        self.pane_motion = Some(PaneMotion {
+            tab,
+            from,
+            entering,
+            leaving,
+            header,
+            slide: PaneSlide::new(0., 1., travel),
+        });
+    }
+    /// The pane under a point and the edge it would take, in the active tab.
+    fn pane_hit(&self, position: Point<Pixels>, cx: &App) -> Option<(i64, Edge)> {
+        if self.app_view_open() {
+            return None;
+        }
+        // The visible Pilot hides the tab's panes and stands in for them.
+        if self.pilot_active(cx) {
+            return self.pilot_view_hit(position, cx);
+        }
+        let bounds = self.pane_bounds.get()?;
+        if !bounds.contains(&position) {
+            return None;
+        }
+        let tab = self.workspace.active_tab()?;
+        let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
+        let (x, y) = (
+            (position.x - bounds.left()).as_f32(),
+            (position.y - bounds.top()).as_f32(),
+        );
+        self.workspace
+            .layout(tab)
+            .leaves()
+            .into_iter()
+            .find_map(|leaf| {
+                let r = Rect {
+                    x: leaf.rect.x * w,
+                    y: leaf.rect.y * h,
+                    w: leaf.rect.w * w,
+                    h: leaf.rect.h * h,
+                };
+                (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+                    .then(|| (leaf.id, crate::pane_layout::edge_from_point(x, y, r)))
+            })
+    }
+    fn move_pane_drag(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.pane_drag.as_ref() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.cancel_pane_drag(cx);
+            return;
+        }
+        let source = drag.source;
+        let start = drag.start;
+        let delta = event.position - start;
+        if !drag.active && delta.x.as_f32().hypot(delta.y.as_f32()) < 5. {
+            return;
+        }
+        let over = self.pane_hit(event.position, cx).and_then(|(id, edge)| {
+            if id != source.session()
+                || matches!(source, DragSource::Review(id) if self.workspace.reviews.get(&id).is_some_and(|r| !r.chat_hidden))
+            {
+                Some((id, edge))
+            } else if matches!(source, DragSource::Pane(_)) {
+                self.session_review_hit(id, event.position).map(|edge| (id, edge))
+            } else {
+                None
+            }
+        });
+        let drag = self.pane_drag.as_mut().unwrap();
+        if !drag.active && matches!(source, DragSource::Session(_)) {
+            self.skip_session_click = true;
+        }
+        drag.active = true;
+        drag.position = event.position;
+        drag.over = over;
+        let drop = matches!(source, DragSource::Session(_))
+            .then(|| self.sidebar_drop_at(event.position, source.session(), cx))
+            .flatten();
+        if self.sidebar_drop != drop {
+            self.sidebar_drop = drop;
+            self.notify_sidebar(cx);
+        }
+        cx.notify();
+    }
+    fn cancel_pane_drag(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_drop.take().is_some() {
+            self.notify_sidebar(cx);
+        }
+        if self.pane_drag.take().is_some() {
+            cx.notify();
+        }
+    }
+    fn finish_pane_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.pane_drag.take() else {
+            return;
+        };
+        self.tabs_frame.update(cx, |_, cx| cx.notify());
+        cx.notify();
+        if !drag.active {
+            return;
+        }
+        if let Some(target) = self.sidebar_drop.take() {
+            self.apply_sidebar_drop(drag.source.session(), target, window, cx);
+            return;
+        }
+        if let DragSource::DockTerminal(ix) = drag.source {
+            self.drop_dock_terminal(ix, drag.over, window, cx);
+            return;
+        }
+        let mut over = drag
+            .over
+            .map(|(target, edge)| (self.resolve_pilot_target(target, cx), edge));
+        let mut before = self.active_leaves();
+        let id = drag.source.session();
+        if matches!(drag.source, DragSource::Pane(_))
+            && over.is_some()
+            && let Some(review) = self.separate_session_review(id, cx)
+        {
+            // The file keeps the old pane's place while the chat moves.
+            for leaf in &mut before {
+                if leaf.id == id {
+                    leaf.id = review;
+                }
+            }
+            if let Some((target, _)) = &mut over
+                && *target == id
+            {
+                *target = review;
+            }
+        }
+        match (drag.source, over) {
+            (DragSource::Review(_), Some((target, edge))) => {
+                let Some(id) = self.independent_file_pane(id, cx) else {
+                    return;
+                };
+                self.workspace.place(id, target, edge);
+                self.begin_pane_motion(before, cx);
+            }
+            (DragSource::Pane(_) | DragSource::Session(_), Some((target, edge))) => {
+                self.workspace.place(id, target, edge);
+                self.begin_pane_motion(before, cx);
+            }
+            _ => return,
+        }
+        self.history
+            .prune(&self.workspace.open_sessions(), self.workspace.active);
+        self.fit_sidebar(cx);
+        // A Pilot left alone by the move is its tab again.
+        self.settle_pilot_panes(window, cx);
+        if self.pilot_active(cx) {
+            self.persist(cx);
+            return;
+        }
+        if let Some(active) = self.workspace.active {
+            self.open(active, window, cx);
+        }
+    }
+    fn drag_sash(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(sash) = self.pane_sash.as_ref() else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.release_resizes(cx);
+            return;
+        }
+        let Some(target) = self.sash_target() else {
+            return;
+        };
+        let Some(bounds) = self.pane_bounds.get() else {
+            return;
+        };
+        let g = sash.group;
+        let (at, origin) = if sash.dir == SplitDir::Right {
+            let origin = bounds.left().as_f32() + g.x * bounds.size.width.as_f32();
+            (event.position.x.as_f32(), origin)
+        } else {
+            let origin = bounds.top().as_f32() + g.y * bounds.size.height.as_f32();
+            (event.position.y.as_f32(), origin)
+        };
+        let ResizeTarget::Sash {
+            tab,
+            ref path,
+            index,
+            span,
+        } = target
+        else {
+            return;
+        };
+        let span = span.max(1.);
+        let mut value = (at - origin) / span;
+        // Near an even split the sash settles on it.
+        let snap = self
+            .workspace
+            .sash_snaps(tab, path, index)
+            .into_iter()
+            .map(|spot| (spot, (spot - value).abs() * span))
+            .filter(|(_, px)| *px <= SASH_SNAP_PX)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(spot, _)| spot);
+        if let Some(spot) = snap {
+            value = spot;
+        }
+        if let Some(sash) = self.pane_sash.as_mut() {
+            sash.snapped = snap.is_some();
+        }
+        self.drag_resize(target, value, cx);
+    }
+    fn sash_target(&self) -> Option<ResizeTarget> {
+        let sash = self.pane_sash.as_ref()?;
+        let bounds = self.pane_bounds.get()?;
+        let span = if sash.dir == SplitDir::Right {
+            sash.group.w * bounds.size.width.as_f32()
+        } else {
+            sash.group.h * bounds.size.height.as_f32()
+        };
+        Some(ResizeTarget::Sash {
+            tab: sash.tab,
+            path: sash.path.clone(),
+            index: sash.index,
+            span,
+        })
+    }
+    /// The target's current size, the range it rests in, and pixels per unit.
+    fn resize_extent(&self, target: &ResizeTarget) -> Option<(f32, f32, f32, f32)> {
+        Some(match target {
+            ResizeTarget::Sidebar => {
+                let max = (self.viewport_width * 0.5).clamp(200., 560.);
+                (self.workspace.sidebar_width, 200., max, 1.)
+            }
+            ResizeTarget::RightPanel => {
+                let (min, max) = (self.right_panel_min, crate::right_panel::WIDTH_MAX);
+                let max = max.min((self.viewport_width * 0.5).floor()).max(min);
+                (self.right_panel_width(), min, max, 1.)
+            }
+            ResizeTarget::Dock(project) => {
+                let dock = self.workspace.docks.get(project)?;
+                let (min, max) = dock.side.limits(self.viewport());
+                (dock.size, min, max, 1.)
+            }
+            ResizeTarget::Sash {
+                tab,
+                path,
+                index,
+                span,
+            } => {
+                let (at, min, max) = self.workspace.sash_range(*tab, path, *index)?;
+                (at, min, max, span.max(1.))
+            }
+        })
+    }
+    fn set_resize(&mut self, target: &ResizeTarget, value: f32) {
+        match target {
+            ResizeTarget::Sidebar => self.workspace.sidebar_width = value,
+            ResizeTarget::RightPanel => self.workspace.right_panel_width = value,
+            ResizeTarget::Dock(project) => {
+                if let Some(dock) = self.workspace.docks.get_mut(project) {
+                    dock.size = value;
+                }
+            }
+            ResizeTarget::Sash {
+                tab, path, index, ..
+            } => self.workspace.place_sash(*tab, path, *index, value),
+        }
+    }
+    /// Follows the pointer to `value`, stopping at the target's limits.
+    fn drag_resize(&mut self, target: ResizeTarget, value: f32, cx: &mut Context<Self>) {
+        let Some((_, min, max, _)) = self.resize_extent(&target) else {
+            return;
+        };
+        let clamped = value.clamp(min, max);
+        let to = if matches!(target, ResizeTarget::Sash { .. }) {
+            clamped
+        } else {
+            clamped.round()
+        };
+        self.set_resize(&target, to);
+        cx.notify();
+    }
+    /// Ends every resize in progress.
+    fn release_resizes(&mut self, cx: &mut Context<Self>) -> bool {
+        let any = [
+            self.pane_sash.take().is_some(),
+            self.resize.take().is_some(),
+            self.right_resize.take().is_some(),
+            self.dock_resize.take().is_some(),
+        ]
+        .contains(&true);
+        if any {
+            self.persist(cx);
+            cx.notify();
+        }
+        any
+    }
+    fn resume_git(&mut self, cx: &mut Context<Self>) {
+        self.git.update(cx, |git, cx| git.resume(cx));
+        if let Some(panel) = &self.right_panel {
+            let panel = panel.read(cx);
+            let (explorer, changes, history) = (
+                panel.explorer.clone(),
+                panel.changes.clone(),
+                panel.history.clone(),
+            );
+            explorer.update(cx, |e, cx| e.resume(cx));
+            changes.update(cx, |c, cx| c.resume(cx));
+            history.update(cx, |h, cx| h.resume(cx));
+        }
+    }
+    fn persist(&mut self, cx: &mut Context<Self>) {
+        // A terminal pane closed with its tab or pane stops its shell.
+        for pane in self.workspace.prune_terminal_panes() {
+            self.terminal_pane_views.remove(&pane);
+        }
+        if let Some(id) = self.workspace.active {
+            self.refresh_session_mark(id, cx);
+        }
+        self.workspace.worktree_focus = self.worktree_focus.clone();
+        self.workspace.normalize_title_order();
+        if let Some(tab) = self.active_title_tab(cx) {
+            self.note_tab_focus(&tab);
+        }
+        self.group_title_order(cx);
+        self.sync_git(cx);
+        self.update_chat_visibility(cx);
+        self.update_usage_provider(cx);
+        self.sync_board_projects(cx);
+        self.sync_right_panel(cx);
+        // A project opened or closed: its checkouts get their decision files.
+        if crate::decision_log::set_known_projects(&self.workspace.projects) {
+            gespan_core::decisions::service::regenerate();
+        }
+        self.invalidate_chrome(cx);
+        self.save_state(cx);
+    }
+    fn save_window_state(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let bounds = window.inner_window_bounds();
+        // X11 can report Windowed bounds while tracking fullscreen separately.
+        let bounds = if window.is_fullscreen() {
+            gpui::WindowBounds::Fullscreen(bounds.get_bounds())
+        } else {
+            bounds
+        };
+        if self.workspace.window.update(bounds) {
+            self.save_state(cx);
+        }
+    }
+    fn save_state(&mut self, cx: &mut Context<Self>) {
+        self.share_workspace(cx);
+        if self.secondary {
+            return;
+        }
+        let state = serde_json::to_string(&self.workspace).unwrap();
+        *self.latest_state.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
+        let revision = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let generation = self.generation.clone();
+        let store = self.store.clone();
+        let work = cx.background_executor().spawn(async move {
+            let store = locked(&store)?;
+            if generation.load(Ordering::SeqCst) == revision {
+                store.save_ui_state(&state)?;
+            }
+            Ok::<_, String>(())
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = work.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(format!("Could not save workspace: {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    fn update_usage_provider(&self, cx: &mut Context<Self>) {
+        let view = self
+            .pilots
+            .as_ref()
+            .filter(|_| self.pilot_active(cx))
+            .and_then(|m| m.read(cx).chat())
+            .or_else(|| {
+                self.workspace.active.and_then(|id| {
+                    self.sessions
+                        .get(&self.workspace.session_for_pane(id))
+                        .cloned()
+                })
+            });
+        if let Some(view) = view {
+            let view = view.read(cx);
+            let kind = Kind::from_id(&view.summary.provider);
+            let profile = view.settings.account.clone();
+            let model = view.account_model().map(str::to_owned);
+            let project = view.summary.cwd.clone();
+            let session = Some(view.summary.id);
+            self.usage_footer.update(cx, |footer, cx| {
+                footer.context(kind, profile, model.as_deref(), project, session, cx)
+            });
+        }
+    }
+    pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_visible_idle_agents(cx);
+        if let Some(search) = &self.app_search {
+            window.focus(&search.view.focus_handle(cx), cx);
+            return;
+        }
+        if self.focus_app_view(window, cx) {
+            return;
+        }
+        if let Some(pilots) = self.pilots.clone().filter(|m| m.read(cx).active.is_some()) {
+            pilots.update(cx, |m, cx| m.focus_active(window, cx));
+            return;
+        }
+        if self.focus_pilot_pane(window, cx) || self.focus_terminal_pane(window, cx) {
+            return;
+        }
+        if let Some(review) = self
+            .active_review(cx)
+            .filter(|review| review.read(cx).state.chat_hidden)
+        {
+            review.update(cx, |r, cx| r.focus_active(window, cx));
+            return;
+        }
+        if let Some(view) = self.workspace.active.and_then(|id| self.sessions.get(&id)) {
+            let focus = view.read(cx).input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+    }
+    /// Creates a Claude session in `cwd` and loads its chat; returns its id.
+    #[cfg(test)]
+    pub(crate) fn add_session_for_test(&mut self, cwd: &str, cx: &mut Context<Self>) -> i64 {
+        let summary = locked(&self.store).unwrap().create("claude", cwd).unwrap();
+        let id = summary.id;
+        self.add(summary, cx);
+        id
+    }
+    /// Session `id`'s chat, if it is loaded.
+    pub(crate) fn session_view(&self, id: i64) -> Option<Entity<Conversation>> {
+        self.sessions.get(&id).cloned()
+    }
+    pub(crate) fn open(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // Opened by you: a run's tab becomes an ordinary one and stays.
+        if let Some(tab) = self.workspace.tab_of(id) {
+            self.workspace.background_tabs.remove(&tab);
+        }
+        if self.workspace.review_owners.contains_key(&id) {
+            self.open_file_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.pilot_panes.contains_key(&id) {
+            self.open_pilot_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.terminal_panes.contains_key(&id) {
+            self.open_terminal_pane(id, window, cx);
+            return;
+        }
+        if !self.session_summaries.contains_key(&id) || self.deleting.contains(&id) {
+            return;
+        }
+        self.navigation_revision += 1;
+        self.replace_blank_pane(id, cx);
+        self.activate_session(id, window, cx);
+    }
+    /// Opening a conversation that has no tab takes over a blank pane in the
+    /// active tab instead of adding a tab, as in the desktop app.
+    fn replace_blank_pane(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.workspace.tab_of(id).is_some()
+            || !self.session_metadata(id, cx).summary.has_messages
+        {
+            return;
+        }
+        let Some(tab) = self.workspace.active_tab() else {
+            return;
+        };
+        let cwd = &self.session_metadata(id, cx).summary.cwd;
+        let working_copy = gespan_core::files::path_key(self.session_working_copy(id, cx));
+        let blank = |pane: i64| {
+            if self.workspace.review_owners.contains_key(&pane)
+                || !self.session_summaries.contains_key(&pane)
+            {
+                return false;
+            }
+            let s = self.session_metadata(pane, cx);
+            &s.summary.cwd == cwd
+                && gespan_core::files::path_key(self.session_working_copy(pane, cx)) == working_copy
+                && !s.summary.has_messages
+                && !s.busy
+                && !s.has_saved_draft()
+                && self
+                    .sessions
+                    .get(&pane)
+                    .is_none_or(|v| v.read(cx).input.read(cx).content.is_empty())
+        };
+        let focused = self.workspace.tab_focus(tab);
+        let Some(pane) = std::iter::once(focused)
+            .chain(self.workspace.layout(tab).leaf_ids())
+            .find(|pane| blank(*pane))
+        else {
+            return;
+        };
+        self.workspace.swap_session(pane, id);
+        if let Some(next) = self.workspace.tab_of(id) {
+            self.replace_title_tab_key(tab, next);
+        }
+    }
+    fn activate_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::windows::show_elsewhere(id, cx.entity_id(), cx) {
+            return;
+        }
+        if self.workspace.review_owners.contains_key(&id) {
+            self.open_file_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.pilot_panes.contains_key(&id) {
+            self.open_pilot_pane(id, window, cx);
+            return;
+        }
+        if self.workspace.terminal_panes.contains_key(&id) {
+            self.open_terminal_pane(id, window, cx);
+            return;
+        }
+        if let Some(pilots) = &self.pilots {
+            pilots.update(cx, |m, cx| m.close(cx));
+        }
+        self.leave_app_views(cx);
+        self.leave_app_search(cx);
+        self.close_preview(cx);
+        self.dismiss_due_reminder(id, cx);
+        self.refresh_ticket(id, false, cx);
+        let Some(view) = self.ensure_session(id, cx) else {
+            return;
+        };
+        let dictation = view.read(cx).dictation.clone();
+        crate::conversation::dictation::switched_to(&dictation, cx);
+        self.history.record(id);
+        self.workspace.open(id);
+        self.workspace.project = view.read(cx).summary.cwd.clone();
+        self.workspace
+            .project_focus
+            .insert(self.workspace.project.clone(), id);
+        self.workspace.collapsed.remove(&self.workspace.project);
+        view.update(cx, |v, cx| v.load(cx));
+        self.record_worktree_session(id, cx);
+        self.remember_title_tab(TitleTab::Session(self.workspace.tab_of(id).unwrap()));
+        self.review_focused = self
+            .workspace
+            .reviews
+            .get(&id)
+            .is_some_and(|review| review.chat_hidden);
+        self.focus_active(window, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    pub(crate) fn close(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tab_can_close(id, cx) {
+            return;
+        }
+        self.close_menu(cx);
+        self.close_tabs(&[id], None, window, cx);
+    }
+    /// Apply a close operation to one snapshot. Intermediate neighbours must
+    /// never change the project used for the final selection or blank tab.
+    fn close_tabs(
+        &mut self,
+        ids: &[i64],
+        preferred: Option<i64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = ids
+            .iter()
+            .filter_map(|id| self.workspace.tab_of(*id))
+            .map(TitleTab::Session)
+            .collect::<Vec<_>>();
+        let preferred = preferred
+            .and_then(|id| self.workspace.tab_of(id))
+            .map(TitleTab::Session);
+        self.close_title_tabs(&tabs, preferred, window, cx);
+    }
+    fn visit(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        // Settings sit over the history: Back leaves them, and Forward
+        // leaves them on its way to the next visit.
+        if self.settings.is_some() {
+            self.close_settings(window, cx);
+            if step < 0 {
+                return;
+            }
+        }
+        if let Some(id) = self.history.step(step) {
+            self.open(id, window, cx);
+        }
+    }
+    fn cycle(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.visible_tabs(cx);
+        if tabs.is_empty() {
+            return;
+        }
+        let active = self.active_title_tab(cx);
+        let current = tabs.iter().position(|tab| Some(tab) == active.as_ref());
+        let next = current.map_or(if step < 0 { tabs.len() - 1 } else { 0 }, |index| {
+            (index as isize + step).rem_euclid(tabs.len() as isize) as usize
+        });
+        self.open_title_tab(&tabs[next], window, cx);
+    }
+    fn focus_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(settings) = &self.settings {
+            window.focus(&settings.focus_handle(cx), cx);
+            return;
+        }
+        window.focus(&self.focus, cx);
+        if self.focus_app_view(window, cx) {
+            return;
+        }
+        if self.review_focused
+            && let Some(review) = self.active_review(cx)
+        {
+            review.update(cx, |r, cx| r.focus_active(window, cx));
+        } else {
+            self.focus_active(window, cx);
+        }
+    }
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panels_locked() {
+            return;
+        }
+        self.close_preview(cx);
+        if self.workspace.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
+            self.focus_workspace(window, cx);
+        }
+        if self.settings.is_some() {
+            let visible = !self.settings_nav_visible;
+            self.slide_sidebar(visible, cx);
+            self.settings_nav_visible = visible;
+            // Search moves between the nav and the title bar.
+            self.invalidate_chrome(cx);
+            cx.notify();
+            return;
+        }
+        self.sidebar_auto_hidden = false;
+        self.set_sidebar_visible(!self.workspace.sidebar_visible, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if visible == self.workspace.sidebar_visible {
+            return;
+        }
+        self.slide_sidebar(visible, cx);
+        self.workspace.sidebar_visible = visible;
+        self.sync_right_panel(cx);
+    }
+    /// Starts (or retargets) the sidebar's slide toward `visible`.
+    fn slide_sidebar(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let to = if visible { 1. } else { 0. };
+        self.sidebar_slide = if cx.reduce_motion() {
+            None
+        } else {
+            Some(match self.sidebar_slide.take() {
+                Some(slide) => slide.retarget(to, std::time::Instant::now()),
+                None => PaneSlide::new(1. - to, to, self.workspace.sidebar_width),
+            })
+        };
+        self.resize = None;
+        self.drop_peek();
+    }
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_app_search(window, cx);
+    }
+
+    /// Opens `path`'s session list in the sidebar.
+    pub(super) fn show_project_in_sidebar(&mut self, path: &str) {
+        self.workspace.collapsed.remove(path);
+    }
+
+    pub(super) fn select_project(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected_sessions.clear();
+        self.selection_anchor = None;
+        self.sidebar_target = None;
+        self.navigation_revision += 1;
+        self.leave_app_views(cx);
+        self.leave_app_search(cx);
+        self.close_preview(cx);
+        if let Some(pilots) = self.pilots.clone() {
+            pilots.update(cx, |m, cx| m.close(cx));
+        }
+        self.workspace.project = path.clone();
+        self.workspace.active = None;
+        rail::note_recent(&mut self.workspace.recent_projects, &path);
+        self.show_project_in_sidebar(&path);
+        // Each project restores its selected tab, including Pilots.
+        if self.restore_scope_tab(window, cx) {
+            return;
+        }
+        self.workspace.active = self
+            .workspace
+            .project_focus
+            .get(&path)
+            .copied()
+            .filter(|id| {
+                self.workspace.tab_of(*id).is_some()
+                    && self
+                        .session_summaries
+                        .contains_key(&self.workspace.session_for_pane(*id))
+                    && self
+                        .session_metadata(self.workspace.session_for_pane(*id), cx)
+                        .summary
+                        .cwd
+                        == path
+                    && self.in_worktree_scope(*id, cx)
+            })
+            .or_else(|| {
+                self.workspace
+                    .tabs
+                    .iter()
+                    .rev()
+                    .find(|id| {
+                        self.session_summaries.contains_key(
+                            &self
+                                .workspace
+                                .session_for_pane(self.workspace.scope_pane(**id)),
+                        ) && self
+                            .session_metadata(
+                                self.workspace
+                                    .session_for_pane(self.workspace.scope_pane(**id)),
+                                cx,
+                            )
+                            .summary
+                            .cwd
+                            == path
+                            && self.in_worktree_scope(self.workspace.scope_pane(**id), cx)
+                    })
+                    .map(|tab| self.workspace.tab_focus(*tab))
+            });
+        if let Some(id) = self.workspace.active {
+            self.activate_session(id, window, cx);
+        } else {
+            self.ensure_project_session(window, cx);
+        }
+        self.focus_active(window, cx);
+        self.persist(cx);
+        cx.notify();
+    }
+    fn ensure_project_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // First-run setup picks the project; the launch folder gets no thread.
+        if self.workspace.active.is_some()
+            || self.pilot_active(cx)
+            || self.workspace.setup.is_some()
+        {
+            return;
+        }
+        if let Some(id) = self.order.iter().copied().find(|id| {
+            let s = self.session_metadata(*id, cx);
+            s.summary.cwd == self.workspace.project
+                && gespan_core::files::path_key(self.session_working_copy(*id, cx))
+                    == gespan_core::files::path_key(self.working_copy())
+                && !s.summary.archived
+                && !s.summary.has_messages
+                && !s.busy
+                && !s.has_saved_draft()
+                && !crate::windows::owned_elsewhere(*id, cx.entity_id(), cx)
+                && self
+                    .sessions
+                    .get(id)
+                    .is_none_or(|v| v.read(cx).input.read(cx).content.is_empty())
+                && self.workspace.tab_of(*id).is_none()
+                && self
+                    .workspace
+                    .reviews
+                    .get(id)
+                    .is_none_or(|r| r.tabs.is_empty())
+        }) {
+            self.activate_session(id, window, cx);
+        } else {
+            self.create_session(self.default_kind(cx), true, cx);
+        }
+    }
+    fn open_project(&mut self, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open project".into()),
+        });
+        cx.spawn(async move |this, cx| match picker.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.first().cloned() {
+                    // A linked worktree opens its main checkout: its sessions
+                    // are listed there.
+                    let path = cx
+                        .background_executor()
+                        .spawn(async move {
+                            gespan_core::git::linked_worktree_root(&path).unwrap_or(path)
+                        })
+                        .await
+                        .to_string_lossy()
+                        .into_owned();
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.remember_project_location(&path, cx);
+                        this.workspace.add_project(&path);
+                        this.select_project(path, window, cx);
+                    });
+                }
+            }
+            Ok(Ok(None)) => {}
+            error => {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(format!("Could not open folder: {error:?}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+    /// A chat found its project under a new name while running, so everything
+    /// open on the old folder moves too.
+    fn project_moved(
+        &mut self,
+        moved: &gespan_core::project_location::Moved,
+        cx: &mut Context<Self>,
+    ) {
+        use gespan_core::files::path_key;
+        tracing::info!(from = %moved.from, to = %moved.to, "project folder was renamed");
+        if let Err(error) = self.workspace.rebase_project(&moved.from, &moved.to) {
+            tracing::warn!(%error, "cannot move the workspace to a renamed project folder");
+        }
+        if let Some(focus) = self.worktree_focus.remove(&moved.from) {
+            self.worktree_focus.insert(moved.to.clone(), focus);
+        }
+        for summary in self.session_summaries.values_mut() {
+            if path_key(&summary.cwd) == path_key(&moved.from) {
+                summary.cwd = moved.to.clone();
+            }
+        }
+        for view in self.sessions.values() {
+            view.update(cx, |view, cx| view.project_moved(moved, cx));
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+    /// Records an opened folder's identity so a later rename can be followed.
+    fn remember_project_location(&self, path: &str, cx: &mut Context<Self>) {
+        let (store, path) = (self.store.clone(), vec![path.to_owned()]);
+        cx.background_executor()
+            .spawn(async move {
+                if let Ok(store) = locked(&store) {
+                    gespan_core::project_location::follow_moved_projects(&store, &path);
+                }
+            })
+            .detach();
+    }
+    pub(super) fn new_chat(&mut self, cx: &mut Context<Self>) {
+        let kind = self.default_kind(cx);
+        self.create(kind, cx);
+    }
+    fn create(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.create_session(kind, false, cx);
+    }
+    fn create_session(&mut self, kind: Kind, only_if_empty: bool, cx: &mut Context<Self>) {
+        self.create_session_target(kind, only_if_empty, None, None, cx);
+    }
+    fn create_session_target(
+        &mut self,
+        kind: Kind,
+        only_if_empty: bool,
+        folder: Option<String>,
+        ticket: Option<gespan_core::tickets::TicketRef>,
+        cx: &mut Context<Self>,
+    ) {
+        let store = self.store.clone();
+        let cwd = self.workspace.project.clone();
+        let focus = self.worktree_focus.get(&cwd).cloned();
+        // The project folder as a selected checkout is not a separate worktree.
+        let copy = focus.clone().filter(|f| {
+            gespan_core::files::path_key(&f.path) != gespan_core::files::path_key(&cwd)
+        });
+        let blank_key = format!("{cwd}\0{}", focus.as_ref().map_or("", |f| f.path.as_str()));
+        if only_if_empty && !self.pending_project_blanks.insert(blank_key.clone()) {
+            return;
+        }
+        let model = self
+            .workspace
+            .preferences
+            .project_providers
+            .get(&cwd)
+            .and_then(|p| p.models.get(kind.id()))
+            .or(self.workspace.preferences.default_models.get(kind.id()))
+            .cloned();
+        let navigation_revision = self.navigation_revision;
+        let account = crate::accounts::get(cx)
+            .map(|center| center.read(cx).selected(kind, &cwd))
+            .unwrap_or_default();
+        let access = crate::conversation::default_access(cx);
+        let effort = crate::conversation::preferred_effort(kind.id(), cx);
+        let controls = self.workspace.preferences.last_model_settings.clone();
+        let work = cx.background_executor().spawn({
+            let cwd = cwd.clone();
+            let worktree_cwd = copy.as_ref().map(|f| f.path.clone());
+            async move {
+                let store = locked(&store)?;
+                let summary = store.create(kind.id(), &cwd)?;
+                let mut settings = session_loading::new_session_settings(
+                    store
+                        .desktop_preferences()
+                        .and_then(|preferences| preferences.session_defaults(kind.id(), &cwd)),
+                    model,
+                );
+                settings.access = access;
+                if let Some(effort) = effort {
+                    settings.model_settings.retain(|key, _| {
+                        !matches!(
+                            key.as_str(),
+                            "effort" | "reasoning" | "reasoningEffort" | "reasoning_effort"
+                        )
+                    });
+                    settings.effort = Some(effort);
+                }
+                settings.account = account;
+                crate::settings::apply_last_controls_to(&controls, &mut settings, kind);
+                settings.worktree_cwd = worktree_cwd;
+                if settings.model.is_some()
+                    || settings.effort.is_some()
+                    || !settings.model_settings.is_empty()
+                    || settings.fast
+                    || settings.thinking.is_some()
+                    || settings.service_tier.is_some()
+                    || settings.worktree_cwd.is_some()
+                    || settings.account.id != gespan_core::accounts::DEFAULT
+                    || access != Default::default()
+                {
+                    store.save_agent_settings(summary.id, &settings)?;
+                }
+                Ok::<_, String>((summary, settings))
+            }
+        });
+        let previous = self.new_tab_task.take();
+        self.new_tab_task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if only_if_empty {
+                    this.pending_project_blanks.remove(&blank_key);
+                }
+                match result {
+                    Ok((summary, settings)) => {
+                        let id = summary.id;
+                        this.add(summary, cx);
+                        if let Some(ticket) = ticket {
+                            this.start_ticket_session(id, ticket, cx);
+                        }
+                        if let Some(folder) = &folder {
+                            let groups = this.groups.entry(cwd.clone()).or_default();
+                            groups.add_to_folder(folder, id);
+                            let groups = groups.clone();
+                            let project = cwd.clone();
+                            this.store_write("save folders", cx, move |store| {
+                                store.save_groups(&project, &groups)
+                            });
+                        }
+                        if let Some(view) = this.sessions.get(&id) {
+                            view.update(cx, |view, cx| view.seed_new_settings(settings, cx));
+                        }
+                        this.seed_worktree(id, copy.as_ref(), cx);
+                        // A pending blank belongs to the copy that requested it;
+                        // navigation to another copy must never redirect that request.
+                        if this.workspace.project != cwd
+                            || this.worktree_focus.get(&cwd).map(|f| &f.path)
+                                != focus.as_ref().map(|f| &f.path)
+                            || if only_if_empty {
+                                this.workspace.active.is_some()
+                                    || this.pilot_active(cx)
+                                    || this.app_view_open()
+                                    || this.settings.is_some()
+                            } else {
+                                this.navigation_revision != navigation_revision
+                            }
+                        {
+                            this.invalidate_chrome(cx);
+                            cx.notify();
+                            return;
+                        }
+                        this.order.retain(|s| *s != id);
+                        this.order.insert(0, id);
+                        this.activate_session(id, window, cx);
+                    }
+                    Err(error) => {
+                        this.error = Some(error);
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+    /// The title bar's navigation (`data-inset-title-nav`): as wide as the
+    /// open sidebar, with history at its far edge; with the sidebar closed,
+    /// just the traffic lights' gap and its three buttons.
+    fn traffic_lights(&self) -> f32 {
+        if self.fullscreen {
+            NO_TRAFFIC_LIGHTS
+        } else {
+            TRAFFIC_LIGHTS
+        }
+    }
+    fn navigation_width(&self) -> f32 {
+        let closed = self.traffic_lights() + 3. * 24.;
+        closed + (self.workspace.sidebar_width.max(closed + 6.) - closed) * self.sidebar_fraction
+    }
+    /// Boxy: the strip's room before its tabs, wherever the navigation
+    /// overhangs the sidebar.
+    fn strip_lead(&self) -> f32 {
+        (self.navigation_width() - self.left_sidebar_width()).max(0.)
+    }
+    /// The traffic lights, sidebar toggle and visit arrows, spanning the
+    /// open sidebar so the arrows sit at its edge.
+    fn navigation(&self, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .w(px(self.navigation_width()))
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            // `pr-1.5` only beside the open sidebar; closed, the tab
+            // strip's own inset is gap enough after the arrows.
+            .pr(px(6. * self.sidebar_fraction))
+            .child(
+                // Fixed, so the toggle holds still as the sidebar opens
+                // and closes.
+                titlebar_drag_area()
+                    .w(px(self.traffic_lights()))
+                    .flex_shrink_0(),
+            )
+            .child(self.sidebar_toggle(cx))
+            .child(titlebar_drag_area().flex_1())
+            .child(
+                icon_button_enabled(
+                    "visit-back",
+                    BACK_LABEL,
+                    "chevron-left",
+                    self.settings.is_some() || !self.history.back.is_empty(),
+                )
+                .debug_selector(|| "visit-back".into())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| this.visit(-1, window, cx))),
+            )
+            .child(
+                icon_button_enabled(
+                    "visit-forward",
+                    FORWARD_LABEL,
+                    "chevron-right",
+                    !self.history.forward.is_empty(),
+                )
+                .debug_selector(|| "visit-forward".into())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| this.visit(1, window, cx))),
+            )
+    }
+    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        icon_button("toggle-sidebar", TOGGLE_SIDEBAR_LABEL, "sidebar")
+            .debug_selector(|| "toggle-sidebar".into())
+            .child(self.peek_toggle_bounds.probe())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Hovering the toggle peeks a collapsed sidebar out.
+            .on_hover(cx.listener(|this, hovered, _, cx| this.hover_peek_toggle(*hovered, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)))
+    }
+    /// Part of the card: the project tools beside the workspace, behind a
+    /// hairline. Its contents keep their full width while it slides.
+    fn right_panel_frame(
+        &mut self,
+        panel: Entity<RightPanel>,
+        width: f32,
+        full: f32,
+        edge: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content =
+            if let Some(pilots) = self.pilots.as_ref().filter(|m| m.read(cx).active.is_some()) {
+                let manager = pilots.read(cx);
+                let details = manager.details.clone();
+                let html = manager.native_detail_content(cx);
+                // Native artifact views must update their frames and clipping
+                // on every paint; replaying cached GPU quads skips that work.
+                if html {
+                    details.into_any_element()
+                } else {
+                    details
+                        .cached(StyleRefinement::default().size_full())
+                        .into_any_element()
+                }
+            } else if self.terminal_in_panel(cx)
+                && panel.read(cx).tab() == crate::right_panel::RightTab::Terminal
+            {
+                self.panel_terminal(window, cx)
+            } else {
+                panel
+                    .cached(StyleRefinement::default().size_full())
+                    .into_any_element()
+            };
+        div()
+            .id("right-panel-frame")
+            .debug_selector(|| "right-panel-frame".into())
+            .relative()
+            .h_full()
+            .flex_shrink_0()
+            .w(px(width))
+            .border_l_1()
+            .border_color(crate::right_panel::stroke())
+            // The full-width contents travel with the leading edge instead of
+            // reflowing into the growing clip on every animation frame.
+            .child(
+                div().relative().size_full().overflow_hidden().child(
+                    div()
+                        .id("right-panel-content")
+                        .debug_selector(|| "right-panel-content".into())
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .h_full()
+                        .w(px(full - 1.))
+                        .child(content),
+                ),
+            )
+            .when(edge, |d| d.child(self.right_panel_edge(cx)))
+            .into_any_element()
+    }
+
+    /// The panel's resize edge, centred on its leading border. A parent that
+    /// clips the panel draws it itself, outside the clip, so both halves of
+    /// the grab area take presses.
+    pub(super) fn right_panel_edge(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        self.right_panel_resize_handle("right-panel-resize", cx)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-3.5))
+            .child(resize_border(
+                true,
+                self.right_resize.is_some() || self.right_resize_hovered,
+            ))
+    }
+
+    fn right_panel_resize_handle(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .group("resize-handle")
+            .role(Role::Splitter)
+            .aria_label("Resize right sidebar")
+            .w(px(6.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if this.right_resize_hovered != *hovered {
+                    this.right_resize_hovered = *hovered;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.right_resize = Some((event.position.x, this.right_panel_width()));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                if event.click_count() == 2 {
+                    this.right_resize = None;
+                    this.workspace.right_panel_width = crate::right_panel::WIDTH_DEFAULT;
+                    this.persist(cx);
+                    cx.notify();
+                }
+            }))
+    }
+    /// Pilot detail layers occlude the shell's ordinary mouse handlers. An
+    /// active resize must keep receiving moves and release over those layers.
+    fn right_panel_resize_watch(&self, cx: &Context<Self>) -> AnyElement {
+        let shell = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moves = shell.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = moves.update(cx, |this, cx| {
+                            if this.drag_right_panel(event, cx) {
+                                cx.stop_propagation();
+                            }
+                        });
+                    }
+                });
+                let release = shell.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = release.update(cx, |this, cx| {
+                            if this.right_resize.is_some() {
+                                this.release_resizes(cx);
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+        .into_any_element()
+    }
+
+    fn drag_right_panel(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        let Some((start, width)) = self.right_resize else {
+            return false;
+        };
+        if event.pressed_button == Some(MouseButton::Left) {
+            let width = width - (event.position.x - start).as_f32();
+            self.drag_resize(ResizeTarget::RightPanel, width, cx);
+        } else {
+            self.release_resizes(cx);
+        }
+        true
+    }
+
+    /// Client-decorated Linux: the bar ends left of the window controls.
+    /// The panel's width as drawn: the user's width, widened while Windows'
+    /// controls need room beside the corner's tools. The stored width stays
+    /// as the user set it, so closing a Pilot gives it back.
+    pub(super) fn right_panel_width(&self) -> f32 {
+        self.workspace.right_panel_width.max(self.right_panel_min)
+    }
+
+    /// The right panel toggle, `pl-1.5 pr-3` clear of the edge.
+    fn panel_toggle(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pilot = self.pilot_active(cx);
+        if self.workspace.boxy_layout() && !pilot {
+            return self.classic_corner(cx);
+        }
+        let toggle = pilot || self.git.read(cx).available();
+        let panel_off = self.app_view_open();
+        let dot = !pilot && !panel_off && self.git.read(cx).has_changes();
+        let panel_active = self.workspace.right_panel_open && !panel_off;
+        // A project's and a Pilot's tools both head the panel itself, so the
+        // corner is the toggle alone and the session tabs run over the panel.
+        div()
+            .relative()
+            .w(px(self.toggle_room(cx)))
+            .h(px(TITLE_BAR_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .map(|d| {
+                if !toggle {
+                    return d
+                        .pl_1p5()
+                        .pr(px(12. + self.head_controls(cx)))
+                        .children(
+                            self.open_in_editor_button(cx)
+                                .map(|b| b.mr(px(CORNER_CONTROL_GAP))),
+                        )
+                        .child(self.file_search_button(cx));
+                }
+                let ink = if panel_off {
+                    content(0.25)
+                } else if panel_active && !self.workspace.boxy_layout() {
+                    content(1.)
+                } else {
+                    content(0.5)
+                };
+                d.child(
+                    div()
+                        .h_full()
+                        .w_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .pl(px(6.))
+                        .pr(px(12. + self.head_controls(cx)))
+                        .child(
+                            div()
+                                .id("toggle-right-panel")
+                                .debug_selector(|| "toggle-right-panel".into())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .role(Role::Button)
+                                .aria_label(if dot {
+                                    TOGGLE_RIGHT_PANEL_DOT_LABEL
+                                } else {
+                                    TOGGLE_RIGHT_PANEL_LABEL
+                                })
+                                .aria_toggled(if panel_active {
+                                    gpui::Toggled::True
+                                } else {
+                                    gpui::Toggled::False
+                                })
+                                .group("toggle-right-panel")
+                                .cursor_pointer()
+                                .size(px(24.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .when(!panel_off, |d| d.hover(|s| s.bg(content(0.1))))
+                                .child(
+                                    div()
+                                        .relative()
+                                        .size(px(14.))
+                                        // A project's toggle is the branch.
+                                        .child(
+                                            icon(
+                                                if pilot { "sidebar-right" } else { "git-branch" },
+                                                14.,
+                                            )
+                                            .text_color(ink)
+                                            .when(
+                                                !panel_off,
+                                                |i| {
+                                                    i.group_hover("toggle-right-panel", |s| {
+                                                        s.text_color(content(1.))
+                                                    })
+                                                },
+                                            ),
+                                        )
+                                        .when(dot, |d| {
+                                            d.child(
+                                                div()
+                                                    .debug_selector(|| {
+                                                        "toggle-right-panel-dot".into()
+                                                    })
+                                                    .absolute()
+                                                    .top(px(-2.))
+                                                    .right(px(-2.))
+                                                    .size(px(6.))
+                                                    .rounded_full()
+                                                    .bg(accent_color()),
+                                            )
+                                        }),
+                                )
+                                .when(!panel_off, |d| {
+                                    d.on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_right_panel(window, cx)
+                                    }))
+                                }),
+                        ),
+                )
+            })
+            .into_any()
+    }
+    fn file_search_button(&self, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let label = if cfg!(target_os = "macos") {
+            "Search files (⌘P)"
+        } else {
+            "Search files (Ctrl+P)"
+        };
+        icon_button("titlebar-file-search", label, "search")
+            .debug_selector(|| "titlebar-file-search".into())
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| this.open_quick_open(false, window, cx)))
+    }
+    /// The toggle's room at the end of the strip: `pl-1.5`, the button, `pr-3`.
+    fn toggle_room(&self, cx: &App) -> f32 {
+        if self.workspace.boxy_layout() {
+            return self.corner_room(cx);
+        }
+        // Client-drawn window controls hold the corner's right end.
+        let controls = self.window_controls;
+        if self.pilot_active(cx) || self.git.read(cx).available() {
+            // The toggle alone; the panel heads itself with its tabs.
+            6. + 24. + 12. + controls
+        } else {
+            6. + 24. + self.open_in_editor_room(cx) + 12. + controls
+        }
+    }
+    fn menu_open(&self, target: &MenuTarget) -> bool {
+        self.menu
+            .as_ref()
+            .is_some_and(|open| open.target == *target)
+    }
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            self.clear_context_selection();
+            self.invalidate_chrome(cx);
+            cx.notify();
+        }
+    }
+    pub(crate) fn open_menu(
+        &mut self,
+        target: MenuTarget,
+        anchor: Anchor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_preview(cx);
+        // Close the previous menu first, so the new one remembers the focus
+        // that was there before either opened.
+        self.menu = None;
+        if target == MenuTarget::Actions {
+            self.refresh_actions(cx);
+        }
+        let mut events = Vec::new();
+        let (label, items, width, style) = self.menu_items(&target, &mut events, window, cx);
+        let menu = cx.new(|cx| {
+            Menu::new(label, items, window, cx)
+                .width(width)
+                .style(style)
+        });
+        events.push(
+            cx.subscribe_in(&menu, window, |this, _, event: &MenuEvent, window, cx| {
+                // A long section expands in place.
+                if let MenuEvent::Picked(id, _) = event
+                    && let Some(section) = id.strip_prefix(actions::EXPAND)
+                    && let Some(open) = this
+                        .menu
+                        .as_ref()
+                        .filter(|m| m.target == MenuTarget::Actions)
+                {
+                    let menu = open.menu.clone();
+                    this.toggle_action_section(section);
+                    let items = this.actions_menu();
+                    menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+                    return;
+                }
+                // Editor rows stay open while the editor starts, so a failure
+                // can be shown in the menu itself.
+                if let MenuEvent::Picked(id, _) = event
+                    && let Some(editor) = id.strip_prefix(open_in_editor::EDITOR_ITEM_PREFIX)
+                    && let Some(MenuTarget::OpenInEditor(path)) =
+                        this.menu.as_ref().map(|m| m.target.clone())
+                {
+                    this.pick_external_editor(path, editor.to_owned(), cx);
+                    return;
+                }
+                if let MenuEvent::Picked(id, _) = event
+                    && id != "archived"
+                    && let Some(open) = this
+                        .menu
+                        .as_ref()
+                        .filter(|m| m.target == MenuTarget::SessionFilter)
+                {
+                    let menu = open.menu.clone();
+                    this.change_session_filter(id, cx);
+                    let items = this.filter_menu_items(cx);
+                    menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+                    return;
+                }
+                let Some(open) = this.menu.take() else {
+                    return;
+                };
+                let target = open.target.clone();
+                if let MenuEvent::Picked(id, row) = event {
+                    this.run_menu(target, id, *row, window, cx);
+                }
+                this.clear_context_selection();
+                this.invalidate_chrome(cx);
+                cx.notify();
+            }),
+        );
+        self.menu = Some(ShellMenu {
+            target,
+            anchor,
+            menu,
+            _events: events,
+        });
+        self.invalidate_chrome(cx);
+        cx.notify();
+    }
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    fn menu_items(
+        &self,
+        target: &MenuTarget,
+        events: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (SharedString, Vec<MenuItem>, f32, MenuStyle) {
+        if let Some(menu) = self.terminal_menu_items(target, cx) {
+            return menu;
+        }
+        let title = |id: &i64| {
+            self.session_summaries
+                .get(id)
+                .map(|_| self.session_metadata(*id, cx).display_title())
+                .unwrap_or_default()
+        };
+        match target {
+            MenuTarget::InboxNav => (
+                "Git actions".into(),
+                self.inbox_nav_menu_items(cx),
+                272.,
+                MenuStyle::Explorer,
+            ),
+            // Answered by terminal_menu_items above.
+            MenuTarget::TerminalTab(_) | MenuTarget::RunningTerminals => {
+                ("".into(), Vec::new(), 160., MenuStyle::Explorer)
+            }
+            MenuTarget::Actions => (
+                "Scripts".into(),
+                self.actions_menu(),
+                200.,
+                MenuStyle::Explorer,
+            ),
+            MenuTarget::OpenInEditor(path) => (
+                format!("Open {} in", project_name(path)).into(),
+                self.editor_menu_items(),
+                232.,
+                MenuStyle::Explorer,
+            ),
+            MenuTarget::ContinueOutside(id) => (
+                "Continue outside Gespan".into(),
+                self.continue_outside_items(*id, events, window, cx),
+                440.,
+                MenuStyle::Explorer,
+            ),
+            MenuTarget::Tab(_) | MenuTarget::PilotTab(_) | MenuTarget::AppTab(_) => {
+                let tab = match target {
+                    MenuTarget::Tab(id) => TitleTab::Session(*id),
+                    MenuTarget::PilotTab(tab) => tab.clone(),
+                    MenuTarget::AppTab(view) => TitleTab::App(*view),
+                    _ => unreachable!(),
+                };
+                (
+                    format!(
+                        "Tab actions for {}",
+                        match &tab {
+                            TitleTab::Session(id) => title(id),
+                            TitleTab::App(view) => view.label().into(),
+                            TitleTab::Pilot { id, .. } => self
+                                .pilots
+                                .as_ref()
+                                .and_then(|m| m.read(cx).roster.get(id))
+                                .map(|m| m.label())
+                                .unwrap_or_default(),
+                        }
+                    )
+                    .into(),
+                    self.title_tab_menu_items(&tab, cx),
+                    244.,
+                    MenuStyle::Explorer,
+                )
+            }
+            MenuTarget::Session(id) => (
+                format!("Session actions for {}", title(id)).into(),
+                self.session_menu_items(*id, cx),
+                228.,
+                MenuStyle::Explorer,
+            ),
+            MenuTarget::Folder(folder) => (
+                "Folder actions".into(),
+                self.folder_menu_items(folder, events, cx),
+                228.,
+                MenuStyle::Explorer,
+            ),
+            MenuTarget::FixedFolder(folder) => (
+                "Folder actions".into(),
+                self.fixed_folder_menu_items(folder),
+                228.,
+                MenuStyle::Explorer,
+            ),
+            MenuTarget::TerminalDock => {
+                let side = self
+                    .workspace
+                    .docks
+                    .get(&self.workspace.project)
+                    .map_or(DockSide::Bottom, |d| d.side);
+                (
+                    "Move terminal".into(),
+                    [
+                        ("bottom", "Dock Bottom", DockSide::Bottom),
+                        ("top", "Dock Top", DockSide::Top),
+                        ("left", "Dock Left", DockSide::Left),
+                        ("right", "Dock Right", DockSide::Right),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, s)| MenuAction::new(id, label).checked(s == side).into())
+                    .collect(),
+                    160.,
+                    MenuStyle::Explorer,
+                )
+            }
+            MenuTarget::SessionFilter => (
+                "Filter sessions".into(),
+                self.filter_menu_items(cx),
+                228.,
+                MenuStyle::Filter,
+            ),
+            // The project row's dropdown is the project picker itself. Worktrees
+            // are picked in the composer, never here.
+            MenuTarget::Header => {
+                let switcher = self.switcher_data(cx);
+                let picker = cx.new(|cx| {
+                    ProjectPicker::new(&self.workspace.projects, &self.workspace.project, cx)
+                        .appearance(self.workspace.project_appearance.clone())
+                        .allow_remote()
+                        .switcher(switcher, cx)
+                });
+                events.push(cx.subscribe_in(
+                    &picker,
+                    window,
+                    |this, _, picked: &ProjectPicked, window, cx| {
+                        this.close_menu(cx);
+                        match picked {
+                            ProjectPicked::Project(path) if *path != this.workspace.project => {
+                                this.select_project(path.clone(), window, cx)
+                            }
+                            ProjectPicked::Project(_) => {}
+                            ProjectPicked::New => this.open_project(cx),
+                            ProjectPicked::Remote => {
+                                this.open_remote_project(window, cx);
+                                return;
+                            }
+                        }
+                        this.focus_active(window, cx);
+                        this.invalidate_chrome(cx);
+                        cx.notify();
+                    },
+                ));
+                let focus = picker.read(cx).search_focus(cx);
+                (
+                    "Switch project".into(),
+                    vec![MenuItem::Custom(picker.into(), focus)],
+                    380.,
+                    MenuStyle::Switcher,
+                )
+            }
+            // TabGroupMenu's appearance controls and project actions.
+            MenuTarget::Project { path } => {
+                let controls = self.project_appearance_controls(path, events, window, cx);
+                let mut items: Vec<MenuItem> = vec![
+                    MenuItem::Custom(controls.clone().into(), controls.read(cx).focus(cx)),
+                    MenuItem::Separator,
+                    MenuAction::new("project-theme", "Theme colors")
+                        .icon("palette")
+                        .into(),
+                    MenuAction::new("background", "Background image")
+                        .icon("image-add")
+                        .into(),
+                ];
+                let peers = &self.workspace.projects;
+                if peers.len() > 1 {
+                    let ix = peers.iter().position(|p| p == path).unwrap_or(0);
+                    let (first, last) = (ix == 0, ix + 1 == peers.len());
+                    let (back, forward) = ("Move left", "Move right");
+                    let shortcut = |command| {
+                        crate::settings::command_shortcut(&self.workspace.preferences, command)
+                    };
+                    let step = |id, label, command, disabled| {
+                        let action = MenuAction::new(id, label).disabled(disabled);
+                        match shortcut(command) {
+                            Some(keys) => action.shortcut(keys),
+                            None => action,
+                        }
+                    };
+                    items.push(
+                        MenuAction::new("move", "Move")
+                            .icon("chevrons-up-down")
+                            .submenu(vec![
+                                step("move:back", back, "Project: Move Back", first),
+                                step("move:forward", forward, "Project: Move Forward", last),
+                                MenuAction::new("move:start", "Move to start").disabled(first),
+                                MenuAction::new("move:end", "Move to end").disabled(last),
+                            ])
+                            .into(),
+                    );
+                }
+                let pinned = self.workspace.pinned_projects.contains(path);
+                items.extend([
+                    MenuAction::new(
+                        "pin-project",
+                        if pinned {
+                            "Unpin from switcher"
+                        } else {
+                            "Pin to switcher"
+                        },
+                    )
+                    .icon("pin")
+                    .into(),
+                    MenuAction::new("reveal", REVEAL_LABEL)
+                        .icon("folder-open")
+                        .into(),
+                    self.external_editor_menu(&self.project_editor_folder(path, cx))
+                        .into(),
+                    MenuItem::Separator,
+                    self.project_notification_menu(path).into(),
+                    MenuItem::Separator,
+                ]);
+                // Sessions on a remote host stay there; only local ones import.
+                if !path.starts_with("remote://") {
+                    items.extend([
+                        MenuAction::new(import_sessions::ACTION, "Import sessions…")
+                            .icon("login-01")
+                            .into(),
+                        MenuItem::Separator,
+                    ]);
+                }
+                items.extend([
+                    MenuAction::new("archive", "Archive").icon("archive").into(),
+                    MenuAction::new("delete", "Delete")
+                        .icon("trash")
+                        .danger()
+                        .into(),
+                ]);
+                (
+                    format!("Project actions for {}", project_name(path)).into(),
+                    items,
+                    260.,
+                    MenuStyle::Group,
+                )
+            }
+        }
+    }
+    fn run_menu(
+        &mut self,
+        target: MenuTarget,
+        action: &str,
+        _row: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let MenuTarget::Tab(id) = target {
+            match action {
+                "archive" => return self.archive_session(id, window, cx),
+                "delete" => return self.confirm_delete_session(id, window, cx),
+                _ => {}
+            }
+        }
+        match target {
+            MenuTarget::TerminalTab(ix) => self.run_terminal_tab_menu(ix, action, window, cx),
+            MenuTarget::RunningTerminals => self.run_running_terminals_menu(action, window, cx),
+            MenuTarget::Actions => self.run_actions_menu(action, window, cx),
+            MenuTarget::OpenInEditor(path) => self.run_open_in_editor_menu(path, action, cx),
+            MenuTarget::ContinueOutside(id) => {
+                self.run_continue_outside_menu(id, action, window, cx)
+            }
+            MenuTarget::InboxNav => self.run_inbox_nav_menu(action, window, cx),
+            MenuTarget::TerminalDock => {
+                let side = match action {
+                    "top" => DockSide::Top,
+                    "left" => DockSide::Left,
+                    "right" => DockSide::Right,
+                    _ => DockSide::Bottom,
+                };
+                self.set_dock_side(side, cx);
+            }
+            MenuTarget::SessionFilter => self.change_session_filter(action, cx),
+            MenuTarget::Tab(id) => {
+                self.run_title_tab_menu(TitleTab::Session(id), action, window, cx)
+            }
+            MenuTarget::PilotTab(tab) => self.run_title_tab_menu(tab, action, window, cx),
+            MenuTarget::AppTab(view) => {
+                self.run_title_tab_menu(TitleTab::App(view), action, window, cx)
+            }
+            MenuTarget::Session(id) => self.run_session_menu(id, action, window, cx),
+            MenuTarget::Folder(folder) => self.run_folder_menu(folder, action, window, cx),
+            MenuTarget::FixedFolder(folder) => self.run_fixed_folder_menu(folder, action, cx),
+            MenuTarget::Header => {}
+            MenuTarget::Project { path } => {
+                if let Some(direction) = action.strip_prefix("move:") {
+                    let moved = match direction {
+                        "back" => self.workspace.step_project_order(&path, -1),
+                        "forward" => self.workspace.step_project_order(&path, 1),
+                        "start" => self.workspace.move_project_to_end(&path, -1),
+                        _ => self.workspace.move_project_to_end(&path, 1),
+                    };
+                    if moved {
+                        self.project_order_changed(cx);
+                    }
+                } else if action == "pin-project" {
+                    rail::toggle_pin(&mut self.workspace.pinned_projects, &path);
+                    self.persist(cx);
+                } else if action == "reveal" {
+                    if path.starts_with("remote://") {
+                        self.error = Some("Remote folders stay on their host machine.".into());
+                        cx.notify();
+                    } else {
+                        cx.reveal_path(std::path::Path::new(&path));
+                    }
+                } else if action == "project-theme" {
+                    self.open_project_theme(path, window, cx);
+                } else if action == "background" {
+                    self.open_background_dialog(path, window, cx);
+                } else if action == import_sessions::ACTION {
+                    self.open_import_dialog(path, window, cx);
+                } else if action == "archive" {
+                    self.archive_project(&path, window, cx);
+                } else if action == "delete" {
+                    self.confirm_delete_project(path, window, cx);
+                } else if let Some(editor) = action
+                    .strip_prefix("external-editor:")
+                    .filter(|editor| *editor != "none")
+                {
+                    let folder = self.project_editor_folder(&path, cx);
+                    self.open_in_external_editor(editor, &folder, cx);
+                } else if action.starts_with("mute:") {
+                    self.run_project_notification_menu(&path, action, window, cx);
+                }
+            }
+        }
+    }
+    fn close_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_open = None;
+        self.preview_close = None;
+        if self.session_preview.take().is_some() {
+            self.sidebar_frame.update(cx, |_, cx| cx.notify());
+        }
+    }
+    fn sidebar_scrolled(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_last_scroll = Some(std::time::Instant::now());
+        self.close_preview(cx);
+        if let Some(id) = self.session_hover
+            && let Some(anchor) = self.session_row_bounds.get(&id).cloned()
+        {
+            self.schedule_preview(id, anchor, cx);
+        }
+    }
+    fn schedule_preview(&mut self, id: i64, anchor: AnchorSlot, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return;
+        }
+        let settle = std::time::Duration::from_millis(180);
+        let delay = self
+            .sidebar_last_scroll
+            .map(|last| settle.saturating_sub(last.elapsed()))
+            .unwrap_or_default()
+            + std::time::Duration::from_millis(120);
+        self.preview_open = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let Ok(Some(store)) = this.update_in(cx, |this, window, cx| {
+                if this.session_hover != Some(id)
+                    || this.menu.is_some()
+                    || !this.session_summaries.contains_key(&id)
+                    || !anchor
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
+                {
+                    return None;
+                }
+                this.session_preview = Some(SessionPreview {
+                    id,
+                    data: None,
+                    anchor,
+                    surface: AnchorSlot::default(),
+                });
+                this.sidebar_frame.update(cx, |_, cx| cx.notify());
+                // An already-open conversation has its own live metadata.
+                (!this.sessions.contains_key(&id)).then(|| this.store.clone())
+            }) else {
+                return;
+            };
+            let data = cx
+                .background_executor()
+                .spawn(async move { locked(&store).and_then(|store| store.session_preview(id)) })
+                .await
+                .ok();
+            let _ = this.update(cx, |this, cx| {
+                if let Some(preview) = this
+                    .session_preview
+                    .as_mut()
+                    .filter(|preview| preview.id == id)
+                {
+                    preview.data = data;
+                    this.sidebar_frame.update(cx, |_, cx| cx.notify());
+                }
+            });
+        }));
+    }
+    fn hover_session(
+        &mut self,
+        id: i64,
+        anchor: AnchorSlot,
+        hovered: bool,
+        compact: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.deleting.contains(&id) {
+            return;
+        }
+        let previous = self.session_hover;
+        if hovered {
+            self.session_hover = Some(id);
+        } else if self.session_hover == Some(id) {
+            self.session_hover = None;
+        }
+        if previous != self.session_hover {
+            self.sidebar_frame.update(cx, |_, cx| cx.notify());
+        }
+        if hovered && compact {
+            self.preview_close = None;
+            if self
+                .session_preview
+                .as_ref()
+                .is_none_or(|preview| preview.id != id)
+            {
+                self.close_preview(cx);
+                self.schedule_preview(id, anchor, cx);
+            }
+        } else {
+            // A row's leave can arrive after the next row's enter. Do not
+            // cancel that newer hover, or metadata loading for an open card.
+            if self.session_hover.is_none()
+                && self
+                    .session_preview
+                    .as_ref()
+                    .is_none_or(|preview| preview.id != id)
+            {
+                self.preview_open = None;
+            }
+            if self
+                .session_preview
+                .as_ref()
+                .is_some_and(|preview| preview.id == id)
+            {
+                self.schedule_preview_close(window, cx);
+            }
+        }
+    }
+    fn schedule_preview_close(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // During the entrance the card can already cover the gap beside its
+        // row. The row's leave event must not undo the card's enter event.
+        if self.session_preview.as_ref().is_some_and(|preview| {
+            preview
+                .surface
+                .get()
+                .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
+        }) {
+            self.preview_close = None;
+            return;
+        }
+        self.preview_close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let _ = this.update(cx, |this, cx| this.close_preview(cx));
+        }));
+    }
+    fn session_archive_button(
+        &self,
+        id: i64,
+        session: &session_loading::Metadata<'_>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(("archive-session", id as usize))
+            .debug_selector(move || format!("archive-session-{id}"))
+            .role(Role::Button)
+            .aria_label(format!(
+                "{} {}",
+                if session.summary.archived {
+                    "Unarchive"
+                } else {
+                    "Archive"
+                },
+                session.display_title()
+            ))
+            .group("session-archive")
+            .size(px(20.))
+            .mr(px(-3.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .opacity(if self.archiving.contains(&id) {
+                0.4
+            } else {
+                1.
+            })
+            .hover(|s| s.bg(content(0.1)))
+            .child(
+                icon("archive", 12.).group_hover("session-archive", |s| s.text_color(content(1.))),
+            )
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.archive_session(id, window, cx);
+            }))
+            .into_any()
+    }
+
+    /// The project's sessions as the sidebar lists them, top to bottom.
+    fn sidebar_session_ids(&self, cx: &App) -> Vec<i64> {
+        let start = self
+            .workspace
+            .session_filters
+            .time
+            .start(gespan_core::time::now_ms());
+        // Every worktree's sessions, as the sidebar groups them. Tab
+        // restoration still uses the stricter execution scope.
+        let listable = |id: i64| {
+            let s = self.session_metadata(id, cx);
+            !self
+                .pilots
+                .as_ref()
+                .is_some_and(|m| m.read(cx).hidden_session(id))
+                && s.summary.cwd == self.workspace.project
+                && s.summary.has_messages
+                && !self.orchestration_worker(id)
+        };
+        let shown: HashSet<_> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|id| !self.sidebar_hidden_sessions.contains(id) && listable(*id))
+            .collect();
+        let mut ids: Vec<_> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|id| {
+                listable(*id)
+                    && (!self.sidebar_hidden_sessions.contains(id)
+                        || self
+                            .started_by
+                            .get(id)
+                            .is_some_and(|caller| shown.contains(caller)))
+                    && self.filter_session(*id, start, cx)
+            })
+            .collect();
+        ids.sort_by_key(|id| {
+            std::cmp::Reverse((self.session_metadata(*id, cx).summary.updated_at, *id))
+        });
+        ids
+    }
+    /// `Session: Previous/Next` opens the sidebar's neighbour of the active
+    /// session; `in_tab` swaps it into the current tab instead.
+    fn step_session(
+        &mut self,
+        step: isize,
+        in_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.menu.is_some() {
+            return;
+        }
+        let ids = self.sidebar_navigation_ids(cx);
+        let current = self.workspace.active;
+        let Some(next) = adjacent(&ids, current.as_ref(), step) else {
+            return;
+        };
+        if Some(next) == current {
+            return;
+        }
+        if in_tab
+            && self.workspace.tab_of(next).is_none()
+            && let Some(active) = current
+        {
+            let previous_tab = self.workspace.tab_of(active);
+            self.workspace.swap_session(active, next);
+            if let Some((from, to)) = previous_tab.zip(self.workspace.tab_of(next)) {
+                self.replace_title_tab_key(from, to);
+            }
+        }
+        self.open(next, window, cx);
+    }
+    /// `Project: Move Back/Forward` moves the current project one place.
+    fn move_current_project(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return;
+        }
+        let path = self.workspace.project.clone();
+        if self.workspace.step_project_order(&path, step) {
+            self.project_order_changed(cx);
+        }
+    }
+    /// Saves a new project order.
+    fn project_order_changed(&mut self, cx: &mut Context<Self>) {
+        self.persist(cx);
+        self.invalidate_chrome(cx);
+        cx.notify();
+    }
+    /// `Project: Previous/Next` along the project list.
+    fn step_project(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() {
+            return;
+        }
+        let projects = self.workspace.projects.clone();
+        if let Some(next) = adjacent(&projects, Some(&self.workspace.project), step)
+            && next != self.workspace.project
+        {
+            self.select_project(next, window, cx);
+        }
+    }
+    fn close_other_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active) = self.active_title_tab(cx) else {
+            return;
+        };
+        // Pins survive the bulk closes, as in the tab menu.
+        let tabs = self
+            .strip_tabs(cx)
+            .into_iter()
+            .filter(|tab| *tab != active)
+            .collect::<Vec<_>>();
+        self.close_title_tabs(&tabs, Some(active), window, cx);
+    }
+    fn activate_tab(&mut self, slot: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let tabs = self.visible_tabs(cx);
+        let index = if slot < 0 {
+            tabs.len().saturating_sub(1)
+        } else {
+            slot as usize
+        };
+        if let Some(tab) = tabs.get(index) {
+            self.open_title_tab(tab, window, cx);
+        }
+    }
+    fn sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(settings) = self.settings.clone() {
+            let section = settings.read(cx).section;
+            let search = settings.update(cx, |v, cx| v.search_field(true, cx));
+            let select = cx.weak_entity();
+            let back = select.clone();
+            return crate::settings::nav(
+                section,
+                search,
+                move |section, _, cx| {
+                    let _ = select.update(cx, |this, cx| this.select_settings(section, cx));
+                },
+                move |window, cx| {
+                    let _ = back.update(cx, |this, cx| this.close_settings(window, cx));
+                },
+            );
+        }
+        self.refresh_sidebar_structure(cx);
+        let agents = self.agents_footer(cx);
+        let pilots = self.rail_pilots(cx);
+        div()
+            .id("gespan-sidebar")
+            .debug_selector(|| "sidebar-content".into())
+            .track_focus(&self.sidebar_focus)
+            .key_context("SessionSidebar")
+            .on_action(
+                cx.listener(|this, _: &session_groups::RenameSidebarItem, window, cx| {
+                    this.rename_sidebar_item(window, cx)
+                }),
+            )
+            .on_action(cx.listener(
+                |this, _: &session_groups::DeleteSidebarSelection, window, cx| {
+                    this.delete_sidebar_selection(window, cx)
+                },
+            ))
+            .w(px(self.workspace.sidebar_width))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div().flex_1().min_h_0().child(
+                    div()
+                        .relative()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.rail_top(cx))
+                        .children(pilots)
+                        .child(self.rail_project_card(cx))
+                        .child(self.app_update_footer(cx))
+                        .children(agents)
+                        .child(self.sidebar_settings_row(cx)),
+                ),
+            )
+            .when_some(self.session_preview.as_ref(), |d, preview| {
+                let id = preview.id;
+                d.child(
+                    popover("session-preview", Anchor::Slot(preview.anchor.clone()))
+                        .side(Side::Right)
+                        .gap(8.)
+                        .width(260.)
+                        .max_height(440.)
+                        .track(preview.surface.clone())
+                        .child(
+                            div()
+                                .id("session-preview-content")
+                                .role(Role::Tooltip)
+                                .max_h(px(438.))
+                                .overflow_y_scroll()
+                                .on_hover(cx.listener(move |this, hovered, window, cx| {
+                                    if this
+                                        .session_preview
+                                        .as_ref()
+                                        .is_none_or(|preview| preview.id != id)
+                                    {
+                                        return;
+                                    }
+                                    if *hovered {
+                                        this.preview_close = None;
+                                    } else {
+                                        this.schedule_preview_close(window, cx);
+                                    }
+                                }))
+                                .child(self.sessions.get(&preview.id).map_or_else(
+                                    || {
+                                        session_preview::render(
+                                            self.session_metadata(preview.id, cx).summary,
+                                            preview.data.as_ref(),
+                                            self.unseen_finished.contains(&preview.id),
+                                        )
+                                    },
+                                    |view| {
+                                        view.read(cx)
+                                            .preview(self.unseen_finished.contains(&preview.id))
+                                    },
+                                )),
+                        ),
+                )
+            })
+            .into_any()
+    }
+
+    /// What tab `tab` is called: its focused pane's chat, file, Pilot or
+    /// terminal, or "New session" while it has none.
+    pub(super) fn tab_headline(&self, tab: i64, cx: &App) -> String {
+        let focus = self.workspace.tab_focus(tab);
+        let review = |id: &i64| {
+            self.workspace
+                .reviews
+                .get(id)
+                .filter(|r| !r.tabs.is_empty())
+        };
+        let mut leaves = self.workspace.layout(tab).leaf_ids();
+        // Focused first, as harnesses and files are ordered.
+        if let Some(ix) = leaves.iter().position(|id| *id == focus) {
+            let id = leaves.remove(ix);
+            leaves.insert(0, id);
+        }
+        // A chat closed beside its file leaves only the file pane.
+        let sessions: Vec<i64> = leaves
+            .iter()
+            .copied()
+            .filter(|id| !review(id).is_some_and(|r| r.chat_hidden))
+            .filter(|id| self.session_summaries.contains_key(id))
+            .collect();
+        let mut files = Vec::new();
+        for id in &leaves {
+            if let Some(r) = review(id) {
+                let mut labels = r.tabs.iter().map(|t| t.label());
+                let active = r.tabs.get(r.active).map(|t| t.label());
+                for label in active.into_iter().chain(&mut labels) {
+                    if !files.contains(&label) {
+                        files.push(label);
+                    }
+                }
+            }
+        }
+        let file_panes = leaves.iter().filter(|id| review(id).is_some()).count();
+        let pilot_panes = leaves
+            .iter()
+            .filter(|id| {
+                self.workspace.pilot_panes.contains_key(id)
+                    || self.workspace.terminal_panes.contains_key(id)
+            })
+            .count();
+        let multi_pane = sessions.len() + file_panes + pilot_panes > 1;
+        let session_focused = sessions.first() == Some(&focus);
+        let file_focused =
+            !session_focused || (self.tab_review_focused(tab, cx) && review(&focus).is_some());
+        let title = |id: &i64| {
+            let title = self.session_metadata(*id, cx).display_title();
+            if title == "New session" {
+                String::new()
+            } else {
+                title
+            }
+        };
+        let conversation = sessions.first().map(title).unwrap_or_default();
+        let file = files.first().cloned().unwrap_or_default();
+        let pilot = self
+            .pilot_pane_title(focus, cx)
+            .or_else(|| self.terminal_pane_title(focus, cx));
+        if let Some(pilot) = pilot {
+            pilot
+        } else if multi_pane && file_focused && !file.is_empty() {
+            file
+        } else {
+            [conversation, file]
+                .into_iter()
+                .find(|t| !t.is_empty())
+                .unwrap_or_else(|| "New session".to_owned())
+        }
+    }
+    /// The dragged session's title, following the pointer.
+    fn drag_ghost(&self, cx: &App) -> Option<AnyElement> {
+        let drag = self.pane_drag.as_ref().filter(|d| d.active)?;
+        if let Some(title) = self.dragged_terminal_title(drag.source, cx) {
+            return Some(terminal_drag_ghost(drag.position, title));
+        }
+        let id = drag.source.session();
+        let review = (matches!(drag.source, DragSource::Review(_))
+            || self.workspace.review_owners.contains_key(&id))
+        .then(|| self.workspace.reviews.get(&id))
+        .flatten()
+        .and_then(|r| r.tabs.get(r.active));
+        let owner = self.workspace.session_for_pane(id);
+        self.session_summaries.get(&owner)?;
+        let session = self.session_metadata(owner, cx);
+        let title = if let Some(tab) = review {
+            tab.label()
+        } else if self.workspace.review_owners.contains_key(&id) {
+            self.tab_headline(id, cx)
+        } else {
+            session.display_title()
+        };
+        Some(
+            div()
+                .absolute()
+                .left(drag.position.x + px(14.))
+                .top(drag.position.y + px(10.))
+                .max_w(px(240.))
+                .h(px(28.))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded_md()
+                .border_1()
+                .border_color(content(0.1))
+                .bg(pane_fill())
+                .shadow_md()
+                .text_size(px(12.))
+                .text_color(content(1.))
+                .child(if let Some(tab) = review {
+                    if matches!(tab, crate::review::ReviewTab::File { .. }) {
+                        crate::file_icons::file_type_icon(&tab.label(), false, false, 14.)
+                    } else {
+                        icon("git-compare", 14.).into_any_element()
+                    }
+                } else {
+                    provider_icon(&session.summary.provider, 14.).into_any_element()
+                })
+                .child(div().min_w_0().truncate().child(title))
+                .into_any_element(),
+        )
+    }
+    fn tab_can_close(&self, id: i64, cx: &App) -> bool {
+        let Some(tab) = self.workspace.tab_of(id) else {
+            return false;
+        };
+        let layout = self.workspace.layout(tab);
+        // Beside the pins, the strip's last tab counts as the only one.
+        let tabs = if self.tab_pinned(&TitleTab::Session(tab)) {
+            self.visible_tabs(cx)
+        } else {
+            self.strip_tabs(cx)
+        };
+        tabs.len() > 1
+            || layout.is_split()
+            || layout.leaf_ids().iter().any(|id| {
+                self.session_summaries.contains_key(id) && {
+                    let s = self.session_metadata(*id, cx);
+                    s.summary.has_messages
+                        || s.busy
+                        || s.has_saved_draft()
+                        || self
+                            .sessions
+                            .get(id)
+                            .is_some_and(|v| !v.read(cx).input.read(cx).content.is_empty())
+                } || self
+                    .workspace
+                    .reviews
+                    .get(id)
+                    .is_some_and(|r| !r.tabs.is_empty())
+            })
+    }
+}
+
+/// Highlight only the existing hairline; its parent keeps the wider, transparent
+/// grab area centered on that line. The wash brightens the underlying border.
+/// A sash resting on a snap spot: a 2px accent line over its border.
+fn sash_snap_line(vertical: bool) -> gpui::Div {
+    div().absolute().bg(accent_color()).rounded_full().map(|d| {
+        if vertical {
+            d.top_0()
+                .h_full()
+                .left(gpui::relative(0.5))
+                .ml(px(-1.))
+                .w(px(2.))
+        } else {
+            d.left_0()
+                .w_full()
+                .top(gpui::relative(0.5))
+                .mt(px(-1.))
+                .h(px(2.))
+        }
+    })
+}
+fn resize_border(vertical: bool, dragging: bool) -> gpui::Div {
+    div()
+        .absolute()
+        .bg(content(0.12))
+        .opacity(if dragging { 1. } else { 0. })
+        .group_hover("resize-handle", |s| s.opacity(1.))
+        .map(|d| {
+            if vertical {
+                d.top_0()
+                    .h_full()
+                    .left(gpui::relative(0.5))
+                    .ml(px(-0.5))
+                    .w(px(1.))
+            } else {
+                d.left_0()
+                    .w_full()
+                    .top(gpui::relative(0.5))
+                    .mt(px(-0.5))
+                    .h(px(1.))
+            }
+        })
+}
+
+/// paneEnterFrom/collapsedRect: a pane on an outer edge slides in from it;
+/// one in the middle opens from its centre line.
+fn enter_from(leaf: &LayoutLeaf) -> (Edge, Rect) {
+    let r = leaf.rect;
+    let edge = 0.001;
+    if leaf.axis == SplitDir::Right {
+        if r.x + r.w >= 1. - edge {
+            return (
+                Edge::Right,
+                Rect {
+                    x: r.x + r.w,
+                    w: 0.,
+                    ..r
+                },
+            );
+        }
+        if r.x <= edge {
+            return (Edge::Left, Rect { w: 0., ..r });
+        }
+        (
+            Edge::Right,
+            Rect {
+                x: r.x + r.w / 2.,
+                w: 0.,
+                ..r
+            },
+        )
+    } else {
+        if r.y + r.h >= 1. - edge {
+            return (
+                Edge::Bottom,
+                Rect {
+                    y: r.y + r.h,
+                    h: 0.,
+                    ..r
+                },
+            );
+        }
+        if r.y <= edge {
+            return (Edge::Top, Rect { h: 0., ..r });
+        }
+        (
+            Edge::Bottom,
+            Rect {
+                y: r.y + r.h / 2.,
+                h: 0.,
+                ..r
+            },
+        )
+    }
+}
+impl Render for Shell {
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.track_drawn_reviews(window, cx);
+        self.keep_visible_idle_agents(cx);
+        self.sync_ui_scale(window, cx);
+        if self.pilot_panes_unsettled(cx) {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |this, cx| this.settle_pilot_panes(window, cx));
+            });
+        }
+        if let Some(id) = self.pending_composer_focus.take()
+            && self
+                .workspace
+                .active
+                .map(|pane| self.workspace.session_for_pane(pane))
+                == Some(id)
+            && let Some(view) = self.sessions.get(&id)
+        {
+            self.review_focused = false;
+            window.focus(&view.read(cx).input.focus_handle(cx), cx);
+        }
+        if let Some(m) = &self.pilots {
+            m.read(cx).hide_html(cx);
+            m.update(cx, |m, cx| m.bind_window(window, cx));
+        }
+        self.render_passes += 1;
+        if let Some((id, tab)) = self.pending_review.take()
+            && self.workspace.tab_of(id).is_some()
+        {
+            // One pane a browser tab: one already showing it takes focus.
+            let pane = self.browser_tab_pane(&tab, cx).unwrap_or(id);
+            self.focus_pane(pane, window, cx);
+            self.open_review(tab, window, cx);
+        }
+        for (id, tab, url) in std::mem::take(&mut self.pending_links) {
+            if self.workspace.tab_of(id).is_some() {
+                let pane = self.browser_tab_pane(&tab, cx).unwrap_or(id);
+                self.focus_pane(pane, window, cx);
+                self.open_review(tab, window, cx);
+            } else {
+                // The thread left the workspace meanwhile: no pane would
+                // ever show or close the user's tab, so it closes now, and
+                // the system browser opens the link so the click isn't lost.
+                crate::review::close_own_browser_tab(&tab, cx);
+                cx.open_url(&url);
+            }
+        }
+        if let Some((id, tab)) = self.pending_browser.take()
+            && self.viewing_session() == Some(id)
+            && self.browser_tab_pane(&tab, cx).is_none()
+        {
+            let (focused, review_focused) = (window.focused(cx), self.review_focused);
+            self.open_review(tab, window, cx);
+            self.review_focused = review_focused;
+            if let Some(focused) = focused {
+                window.focus(&focused, cx);
+            }
+        }
+        // Native fullscreen transitions resize the window, which redraws it.
+        self.fullscreen = window.is_fullscreen();
+        self.window_controls = client_controls_width(window);
+        // The corner's tools share the panel's header with client-drawn
+        // window controls, so the panel keeps room for both. A Pilot's icon
+        // tabs need 252px (`corner_room`).
+        let tools = if self.window_controls > 0. && self.pilot_active(cx) {
+            252.
+        } else {
+            crate::right_panel::WIDTH_MIN
+        };
+        self.right_panel_min = tools + self.window_controls;
+        #[cfg(target_os = "linux")]
+        {
+            let client = matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            );
+            if self.client_decorations != client {
+                self.client_decorations = client;
+                self.invalidate_chrome(cx);
+            }
+        }
+        if cx.reduce_motion()
+            && (self.sidebar_slide.is_some()
+                || self.right_slide.is_some()
+                || self.review_slide.is_some())
+        {
+            self.sidebar_slide = None;
+            self.right_slide = None;
+            self.review_slide = None;
+            self.sync_right_panel(cx);
+        }
+        let p = &self.workspace.preferences;
+        let system_light = matches!(
+            cx.window_appearance(),
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
+        );
+        let project = &self.workspace.project;
+        let animate = !cx.reduce_motion()
+            && self
+                .theme_project
+                .as_ref()
+                .is_some_and(|previous| previous != project);
+        let project_theme = self
+            .workspace
+            .project_appearance
+            .get(project)
+            .and_then(|a| a.theme.as_ref());
+        // Repainting bypasses cached views, so every surface follows the blend.
+        if configure_project(p, project_theme, system_light, animate) {
+            cx.refresh_windows();
+        }
+        if tweening() {
+            window.request_animation_frame();
+        }
+        if self.theme_project.as_ref() != Some(project) {
+            self.theme_project = Some(project.clone());
+        }
+        let glass = layout_glass(p, system_light);
+        // A Gradient backdrop stands in for the desktop: the window stops
+        // showing what's behind it and paints the gradient itself.
+        let backdrop = crate::settings::backdrop_colors(p, glass);
+        let see_through = glass && backdrop.is_none();
+        let backdrop_layer =
+            backdrop.map(|(a, b)| crate::backdrop::layer(a, b, window.viewport_size(), cx));
+        if self.window_glass != Some(see_through) {
+            self.window_glass = Some(see_through);
+            window.set_background_appearance(crate::theme::window_backdrop(see_through));
+        }
+        if see_through {
+            crate::window_blur::sync(&mut self.window_blur, p.sidebar_blur, window);
+        } else {
+            self.window_blur = None;
+        }
+        self.sync_settings(cx);
+        self.sidebar_fraction = match &self.sidebar_slide {
+            Some(slide) => {
+                let (fraction, done) = slide.at(std::time::Instant::now());
+                if done {
+                    self.sidebar_slide = None;
+                } else {
+                    window.request_animation_frame();
+                }
+                fraction
+            }
+            None => {
+                let visible = if self.settings.is_some() {
+                    self.settings_nav_visible
+                } else {
+                    self.workspace.sidebar_visible
+                };
+                if visible { 1. } else { 0. }
+            }
+        };
+        let sidebar_width = self.workspace.sidebar_width * self.sidebar_fraction;
+        if !self.window_observed {
+            self.window_observed = true;
+            self.shortcuts = Some(shortcuts::install(cx.weak_entity(), window, cx));
+            self.observations
+                .push(cx.on_focus_lost(window, |this, window, cx| {
+                    // Cached editors and previews can outlive their rendered pane.
+                    // Recover as soon as its focus node leaves the tree, including
+                    // close paths without a Window in their original event.
+                    let target = window
+                        .focus_lost_restore_target(cx)
+                        .unwrap_or_else(|| this.focus.clone());
+                    window.focus(&target, cx);
+                }));
+            self.window_active = window.is_window_active();
+            self.observations
+                .push(cx.observe_window_activation(window, |this, window, cx| {
+                    this.window_active = window.is_window_active();
+                    this.refresh_notification_permission();
+                    cx.notify();
+                }));
+            self.start_native_notifications(cx);
+            self.idle_clock = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    let closed = this.update_in(cx, |this, window, cx| {
+                        this.close_idle_tabs(title_tabs::unix_now(), window, cx);
+                    });
+                    if closed.is_err() {
+                        break;
+                    }
+                    cx.background_executor().timer(IDLE_CHECK).await;
+                }
+            }));
+            #[cfg(windows)]
+            if !self.secondary {
+                self.start_tray(window, cx);
+            }
+            crate::windows::register(&cx.entity(), window.window_handle(), self.secondary, cx);
+            let shell = cx.entity().downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.close_requested(window, cx))
+                    .unwrap_or(true)
+            });
+            self.observations
+                .push(cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.close_preview(cx);
+                        this.cancel_hold_press(cx);
+                    } else {
+                        // However it came back, it is on screen again.
+                        crate::windows::set_hidden(cx.entity_id(), false, cx);
+                        this.resume_git(cx);
+                        this.schedule_session_sync(cx);
+                        if this.secondary {
+                            // The first window may have started runs meanwhile.
+                            this.load_automation_sessions(cx);
+                        }
+                        if let Some(center) = crate::accounts::get(cx) {
+                            center.update(cx, |center, cx| center.app_reactivated(cx));
+                        }
+                    }
+                }));
+            self.observations
+                .push(cx.observe_window_bounds(window, |this, window, cx| {
+                    this.save_window_state(window, cx);
+                    this.close_preview(cx);
+                }));
+        }
+        self.viewport_width = window.viewport_size().width.as_f32();
+        self.viewport_height = window.viewport_size().height.as_f32();
+        self.refit_sidebar_to_room(window, cx);
+        self.ensure_right_panel(window, cx);
+        let full = self.right_panel_width();
+        let right_width = match &self.right_slide {
+            Some(slide) => {
+                let (width, done) = slide.at(std::time::Instant::now());
+                if done {
+                    self.right_slide = None;
+                    self.sync_right_panel(cx);
+                    if self.workspace.right_panel_open
+                        && !self.pilot_active(cx)
+                        && let Some(panel) = self.right_panel.clone()
+                    {
+                        panel.update(cx, |p, cx| p.finish_opening(window, cx));
+                    }
+                } else {
+                    window.request_animation_frame();
+                }
+                width
+            }
+            None => full,
+        };
+        let right_shown = self.right_panel_shown(cx);
+        self.right_drawn = if right_shown { right_width } else { 0. };
+        let poll_git = self.window_active && !self.pilot_active(cx);
+        self.git.update(cx, |git, cx| {
+            git.set_polling(poll_git && git.available(), cx)
+        });
+        if let Some(panel) = &self.right_panel {
+            panel.update(cx, |p, cx| {
+                p.set_show_excluded(self.workspace.preferences.show_excluded_files, cx);
+            });
+        }
+        if let Some(pilots) = &self.pilots {
+            let details = pilots.read(cx).details.clone();
+            // Boxy's Pilot panel starts below the title bar, as rounded's does.
+            let inset = 0.;
+            // Narrow panels keep every tab an icon, as the title bar did.
+            let expand = self.right_panel_width() >= PILOT_TAB_LABEL_MIN_WIDTH;
+            details.update(cx, |view, cx| {
+                view.set_top_inset(inset, cx);
+                view.set_expand_labels(expand, cx);
+            });
+        }
+        self.sync_notices(cx);
+        div()
+            .id("gespan-workspace")
+            .relative()
+            .role(Role::Application)
+            .aria_label("Gespan")
+            // While setup shows, no Workspace shortcut reaches the shell.
+            .key_context(if self.setup_shows() {
+                "Setup"
+            } else {
+                "Workspace"
+            })
+            .track_focus(&self.focus)
+            .capture_key_up(cx.listener(|this, _, _, _| this.archive_shortcut_held = false))
+            .on_action(cx.listener(|this, _: &ArchiveSession, window, cx| {
+                this.archive_active_session(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, open: &crate::image_lightbox::Open, window, cx| {
+                    let view = cx.new(|cx| {
+                        crate::image_lightbox::ImageLightbox::new(open.clone(), window, cx)
+                    });
+                    let closed =
+                        cx.subscribe(&view, |this, _, _: &crate::image_lightbox::Closed, cx| {
+                            this.image_lightbox = None;
+                            cx.notify();
+                        });
+                    this.image_lightbox = Some((view, closed));
+                    cx.notify();
+                }),
+            )
+            .flex()
+            .flex_col()
+            .size_full()
+            .relative()
+            .map(|d| match backdrop_layer {
+                // The desk, then the design's window wash over it.
+                Some(layer) => d
+                    .bg(gpui::rgb(crate::backdrop::BASE))
+                    .child(layer.child(div().absolute().inset_0().bg(crate::backdrop::wash()))),
+                None => d.bg(shell_fill()),
+            })
+            .text_color(content(1.))
+            .font_family(crate::fonts::UI)
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if this.session_preview.as_ref().is_some_and(|preview| {
+                    !preview
+                        .surface
+                        .get()
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                }) {
+                    this.close_preview(cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, link: &crate::browser::OpenThreadLink, _, cx| {
+                    this.open_thread_link(link.session, link.url.clone(), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, event: &crate::file_editor::OpenPath, window, cx| {
+                    let cwd = this.git.read(cx).project().to_owned();
+                    let (path, location) = crate::file_editor::file_location(&event.0, &cwd);
+                    this.open_review(crate::review::ReviewTab::File { cwd, path }, window, cx);
+                    // Pilots render above the session pane tree. Give its file
+                    // an independent visible tab using the normal navigation
+                    // path, which retains the Pilot tab and live conversation.
+                    if this.pilot_active(cx)
+                        && let Some(owner) = this.workspace.active
+                        && let Some(pane) = this.independent_file_pane(owner, cx)
+                    {
+                        this.open_file_pane(pane, window, cx);
+                    }
+                    if let Some((line, column)) = location
+                        && let Some(pane) = this.active_review(cx)
+                    {
+                        pane.update(cx, |pane, cx| pane.navigate_file(line, column, cx));
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::Quit, window, cx| this.request_quit(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoToFile, window, cx| {
+                    this.open_quick_open(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(report::report_issue))
+            .on_action(cx.listener(|this, _: &ToggleHold, window, cx| this.toggle_hold(window, cx)))
+            .on_action(cx.listener(|this, _: &HoldFromMenu, _, cx| this.hold_from_menu(cx)))
+            .on_key_up(cx.listener(|this, event, _, cx| this.hold_key_up(event, cx)))
+            .on_modifiers_changed(
+                cx.listener(|this, event, _, cx| this.hold_modifiers_changed(event, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_quick_open(true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(crate::settings::Section::General, window, cx)
+            }))
+            .on_action(cx.listener(
+                |this, _: &crate::conversation::OpenAgentSettings, window, cx| {
+                    this.open_settings(crate::settings::Section::Providers, window, cx)
+                },
+            ))
+            .on_action(cx.listener(|this, _: &OpenInbox, window, cx| this.open_inbox(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenNotes, window, cx| this.open_notes(window, cx)))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
+                this.notification_state
+                    .updater
+                    .update(cx, |updater, cx| updater.check(true, cx));
+            }))
+            .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.step_ui_scale(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.step_ui_scale(-1, cx)))
+            .on_action(cx.listener(|this, _: &ResetZoom, _, cx| this.step_ui_scale(0, cx)))
+            .on_action(cx.listener(|this, _: &Reload, window, cx| this.request_reload(window, cx)))
+            .on_action(cx.listener(|this, _: &SidebarAppearance, window, cx| {
+                this.open_settings(crate::settings::Section::Appearance, window, cx)
+            }))
+            .on_action(|_: &About, window, cx| {
+                let detail = format!("Version {}", crate::notifications::updater::version());
+                drop(window.prompt(
+                    gpui::PromptLevel::Info,
+                    "Gespan",
+                    Some(&detail),
+                    &["OK"],
+                    cx,
+                ));
+            })
+            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
+            .on_action(
+                cx.listener(|this, _: &session_groups::RenameSidebarItem, window, cx| {
+                    this.rename_sidebar_item(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &NewCodex, window, cx| {
+                // ⌘T in the focused dock opens another terminal there.
+                if this.dock_focused(window, cx).is_some() {
+                    this.new_terminal(window, cx);
+                } else {
+                    this.create(this.default_kind(cx), cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::file_editor::ToggleAutosave, _, cx| {
+                    this.workspace.preferences.autosave = !this.workspace.preferences.autosave;
+                    this.apply_preferences(cx);
+                    this.persist(cx);
+                    cx.notify();
+                }),
+            )
+            .on_action(cx.listener(|this, _: &NewClaude, _, cx| this.create(Kind::Claude, cx)))
+            .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.open_project(cx)))
+            .on_action(cx.listener(|this, _: &SwitchProject, window, cx| {
+                this.toggle_project_switcher(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::browser_pane::LeaveBrowser, window, cx| {
+                    this.leave_browser(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                // A pinned tab stays put: ⌘W only closes what sits inside
+                // it, a dock terminal, a review file or one pane of a split.
+                let pinned = this.active_title_tab(cx).filter(|tab| this.tab_pinned(tab));
+                if pinned
+                    .as_ref()
+                    .is_some_and(|tab| !matches!(tab, TitleTab::Session(_)))
+                {
+                    return;
+                }
+                if let Some(view) = this.active_app_view.filter(|_| this.settings.is_none()) {
+                    this.close_title_tabs(&[TitleTab::App(view)], None, window, cx);
+                    return;
+                }
+                if this.app_search.is_some() {
+                    this.close_app_search(window, cx);
+                    return;
+                }
+                if let Some(tab @ TitleTab::Pilot { .. }) = this.active_title_tab(cx) {
+                    this.close_pilot_tab(&tab, window, cx);
+                    return;
+                }
+                // ⌘W in the focused dock closes its terminal.
+                if let Some(ix) = this.dock_focused(window, cx) {
+                    this.close_terminal(ix, window, cx);
+                    return;
+                }
+                // A focused review closes its tab first, as a focused file pane does.
+                // A browser tab keeps its clicks to itself, so the keys being in
+                // the review counts too.
+                if let Some(review) = this.active_review(cx).filter(|review| {
+                    this.review_focused || review.read(cx).contains_focus(window, cx)
+                }) {
+                    review.update(cx, |r, cx| r.close_active(cx));
+                    return;
+                }
+                if let Some(id) = this.workspace.active {
+                    if pinned.is_some()
+                        && !this
+                            .workspace
+                            .tab_of(id)
+                            .is_some_and(|tab| this.workspace.layout(tab).is_split())
+                    {
+                        return;
+                    }
+                    // Close Pane (⌘W) in a split; the whole tab otherwise.
+                    this.close_pane(id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle(1, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.cycle(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &VisitBack, window, cx| this.visit(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &VisitForward, window, cx| this.visit(1, window, cx)))
+            .on_action(cx.listener(|this, _: &CloseAllTabs, window, cx| {
+                // An empty strip can still have a new-tab request in flight.
+                this.navigation_revision += 1;
+                // Pins survive the bulk closes, as in the tab menu.
+                this.close_title_tabs(&this.strip_tabs(cx), None, window, cx);
+                if !this.pilot_active(cx) {
+                    this.ensure_project_session(window, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &CloseOtherTabs, window, cx| {
+                    this.close_other_tabs(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, action: &ActivateTab, window, cx| {
+                this.activate_tab(action.0, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
+                this.step_session(-1, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextSession, window, cx| {
+                this.step_session(1, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousSessionInTab, window, cx| {
+                this.step_session(-1, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextSessionInTab, window, cx| {
+                this.step_session(1, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousProject, window, cx| {
+                this.step_project(-1, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextProject, window, cx| this.step_project(1, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveProjectBack, _, cx| this.move_current_project(-1, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveProjectForward, _, cx| this.move_current_project(1, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SwitchModel, window, cx| {
+                if let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id)) {
+                    view.update(cx, |v, cx| v.toggle_recent_models(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DismissMenu, window, cx| {
+                if this.close_agents_panel(cx) {
+                    return;
+                }
+                if this.remote_project_picker.is_some() {
+                    this.close_remote_project(window, cx);
+                    return;
+                }
+                if this.quick_open.is_some() {
+                    this.close_quick_open(window, cx);
+                    return;
+                }
+                if this.app_search.is_some() {
+                    this.close_app_search(window, cx);
+                    return;
+                }
+                if this.link_dialog.is_some() {
+                    this.close_link_dialog(window, cx);
+                    return;
+                }
+                if this.action_dialog.is_some() {
+                    this.close_action_dialog(window, cx);
+                    return;
+                }
+                if let Some(settings) = this.settings.clone() {
+                    if !settings.update(cx, |s, cx| s.dismiss_transient(window, cx)) {
+                        this.close_settings(window, cx);
+                    }
+                    return;
+                }
+                if let Some(pilots) = this.pilots.clone()
+                    && pilots.update(cx, |m, cx| m.dismiss_settings(window, cx))
+                {
+                    return;
+                }
+                // These views have layers of their own: Escape closes the
+                // innermost, so it has to reach their key handlers.
+                let layered = this
+                    .active_page()
+                    .is_some_and(|page| page.holds_focus(window, cx));
+                if layered {
+                    cx.propagate();
+                    return;
+                }
+                if this.app_view_open() {
+                    this.close_app_view(window, cx);
+                    return;
+                }
+                if this.session_preview.is_some() {
+                    this.close_preview(cx);
+                    return;
+                }
+                if this.peek_open() && this.menu.is_none() {
+                    this.set_peek(false, cx);
+                    return;
+                }
+                if this.menu.is_none()
+                    && this.right_panel_shown(cx)
+                    && !this.pilot_active(cx)
+                    && let Some(panel) = &this.right_panel
+                    && panel.read(cx).tab() == crate::right_panel::RightTab::Files
+                {
+                    let explorer = panel.read(cx).explorer.clone();
+                    if explorer.update(cx, |explorer, cx| explorer.close_search(window, cx)) {
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+                // `Session: Stop` when no menu is open to close.
+                if this.menu.is_none()
+                    && let Some(view) = this.workspace.active.and_then(|id| this.sessions.get(&id))
+                {
+                    view.update(cx, |v, cx| v.stop_if_busy(cx));
+                }
+                this.close_menu(cx);
+                this.folder_drag = None;
+                this.cancel_pane_drag(cx);
+                this.pane_sash = None;
+                this.invalidate_chrome(cx);
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, window, cx| {
+                this.toggle_right_panel(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
+                if this.app_view_open() || this.settings.is_some() || this.pilot_active(cx) {
+                    return;
+                }
+                this.close_app_search(window, cx);
+                this.ensure_right_panel(window, cx);
+                this.set_right_panel_open(true, window, cx);
+                if let Some(panel) = &this.right_panel {
+                    let explorer = panel.read(cx).explorer.clone();
+                    panel.update(cx, |panel, cx| {
+                        panel.select(crate::right_panel::RightTab::Files, cx)
+                    });
+                    explorer.update(cx, |explorer, cx| explorer.open_search(window, cx));
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleTerminal, window, cx| {
+                // Title bar terminals open a new tab each time.
+                if this.terminal_in_title() {
+                    this.new_title_terminal(window, cx)
+                } else {
+                    this.toggle_terminal(window, cx)
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &NewTerminal, window, cx| this.new_terminal(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SplitTerminal, window, cx| {
+                // Title bar terminals split beside the focused pane; the dock
+                // and panel placements have no pane to split, so add a tab.
+                if this.terminal_in_title() {
+                    this.split_title_terminal(window, cx)
+                } else {
+                    this.new_terminal(window, cx)
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleWorkspaceStyle, _, cx| {
+                    this.toggle_workspace_style(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &SplitRight, _, cx| this.split_session(SplitDir::Right, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SplitDown, _, cx| this.split_session(SplitDir::Down, cx)),
+            )
+            .on_action(cx.listener(|this, _: &FocusPaneLeft, window, cx| {
+                this.focus_neighbor(Edge::Left, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneRight, window, cx| {
+                this.focus_neighbor(Edge::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneUp, window, cx| {
+                this.focus_neighbor(Edge::Top, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusPaneDown, window, cx| {
+                this.focus_neighbor(Edge::Bottom, window, cx)
+            }))
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(pilots) = &this.pilots {
+                    pilots.update(cx, |m, cx| m.move_rail_drag(event, cx));
+                }
+                this.move_dock_drag(event, cx);
+                this.move_pane_drag(event, cx);
+                this.move_folder_drag(event, cx);
+                this.drag_sash(event, cx);
+                this.drag_dock(event, cx);
+                this.drag_review(event, cx);
+                if let Some((start, width)) = this.resize {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        let width = width + (event.position.x - start).as_f32();
+                        this.drag_resize(ResizeTarget::Sidebar, width, cx);
+                    } else {
+                        this.release_resizes(cx);
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.finish_dock_drag(cx);
+                    this.finish_pane_drag(window, cx);
+                    this.finish_folder_drag(cx);
+                    if let Some(m) = this.pilots.clone() {
+                        m.update(cx, |m, cx| m.finish_reorder(cx));
+                    }
+                    this.release_resizes(cx);
+                    if std::mem::take(&mut this.review_drag)
+                        && let Some(review) = this.active_review(cx)
+                    {
+                        review.update(cx, |_, cx| cx.emit(crate::review::ReviewEvent::Changed));
+                    }
+                }),
+            )
+            .relative()
+            .child(self.right_panel_resize_watch(cx))
+            .children(match self.setup_screen(window, cx) {
+                Some(screen) => screen,
+                None => self.layout_body(sidebar_width, right_shown, right_width, full, window, cx),
+            })
+            .children(self.peek_watch(window, cx))
+            .child(self.notices_overlay(cx))
+            .children(crate::worktree_setups::get(cx).filter(|view| !view.read(cx).is_empty()))
+            .children(self.menu.as_ref().map(|open| {
+                let point = matches!(open.anchor, Anchor::Point(_));
+                let beside = matches!(open.target, MenuTarget::Project { .. });
+                // The rail's switcher opens its picker beside the rail.
+                let switcher = open.target == MenuTarget::Header;
+                // Context menus open at the pointer, as ExplorerMenu
+                // does; TabGroupMenu hangs its top-left corner there.
+                menu_popover(&open.menu, open.anchor.clone(), cx)
+                    .when(point, |p| p.gap(0.))
+                    .when(beside, |p| p.side(Side::Right))
+                    .when(switcher, |p| p.side(Side::Right).gap(28.))
+                    .when(open.target == MenuTarget::Actions, |p| {
+                        p.side(Side::Top).align(crate::popover::Align::End)
+                    })
+                    .when(open.target == MenuTarget::RunningTerminals, |p| {
+                        p.side(Side::Top).align(crate::popover::Align::End)
+                    })
+                    .when(matches!(open.target, MenuTarget::OpenInEditor(_)), |p| {
+                        p.align(Align::End)
+                    })
+                    .when(matches!(open.target, MenuTarget::ContinueOutside(_)), |p| {
+                        p.side(Side::Top).align(Align::End)
+                    })
+            }))
+            .children(self.drag_ghost(cx))
+            .children(self.background_modal(window, cx))
+            .children(self.import_modal(window, cx))
+            .children(self.link_modal(window, cx))
+            .children(self.action_modal(window, cx))
+            .children(self.resource_modal(window, cx))
+            .children(self.hold_details(window, cx))
+            .children(self.quick_open_modal(window, cx))
+            .children(self.report_modal(window, cx))
+            .children(self.search_modal(window, cx))
+            .children(self.remote_project_modal(window, cx))
+            .children(self.notice_modals(window, cx))
+            .children(self.folder_picker_popover(window, cx))
+            .children(self.open_pending_continue(window, cx))
+            .children(crate::accounts::get(cx))
+            .children(
+                self.settings
+                    .clone()
+                    .and_then(|view| view.update(cx, |view, cx| view.mobile_overlay(window, cx))),
+            )
+            .children(
+                self.image_lightbox
+                    .as_ref()
+                    .map(|(view, _)| crate::image_lightbox::overlay(view)),
+            )
+            .map(|root| {
+                #[cfg(target_os = "linux")]
+                let caption = self.client_decorations;
+                // `resize_handles` stays empty on Windows: GPUI reports server
+                // decorations and the native frame does the resizing.
+                #[cfg(target_os = "windows")]
+                let caption = WINDOWS_CONTROLS;
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
+                let root = root
+                    .when(caption && !self.fullscreen, |root| {
+                        root.child(window_chrome::controls(
+                            window,
+                            cx.listener(|this, _, window, cx| this.request_quit(window, cx)),
+                        ))
+                    })
+                    .children(window_chrome::resize_handles(window));
+                root
+            })
+    }
+}
+
+/// Reads My tasks' decision items again whenever an agent changes the log
+/// (a proposal, a revision or a flag). The hook only sends on a channel, from
+/// whatever thread the agent's tool call runs on; this shell's task does the
+/// reading. The shell's 30 s clock stays as a fallback.
+fn listen_for_decision_changes(cx: &mut Context<Shell>) {
+    let (send, changes) = async_channel::unbounded::<()>();
+    gespan_core::decisions::service::set_changed(decision_change_hook(&send));
+    cx.spawn(async move |this, cx| {
+        // The task owns the channel's only strong sender, so the channel
+        // closes when this task is dropped, on this shell's own executor.
+        let _send = send;
+        while changes.recv().await.is_ok() {
+            // A burst of changes needs one read.
+            while changes.try_recv().is_ok() {}
+            if this
+                .update(cx, |this, cx| this.load_decision_tasks(cx))
+                .is_err()
+            {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// The process-wide change hook for one listener. It holds a weak sender: a
+/// hook replaced by the next shell's (or dropped on any other thread) must
+/// not close this listener's channel, since closing it wakes the listener
+/// from that thread, which GPUI's test scheduler rejects as nondeterminism.
+fn decision_change_hook(send: &async_channel::Sender<()>) -> Box<dyn Fn() + Send + Sync + 'static> {
+    let send = send.downgrade();
+    Box::new(move || {
+        if let Some(send) = send.upgrade() {
+            let _ = send.try_send(());
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gespan_core::store::Store;
+    use gpui::{EntityInputHandler, TestAppContext, WindowHandle};
+    #[gpui::test]
+    fn window_state_is_saved_on_resize_and_restored_with_the_workspace(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let dimensions = gpui::size(px(1440.), px(900.));
+        cx.simulate_window_resize(window.into(), dimensions);
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
+                assert_eq!(*shell.latest_state.lock().unwrap(), saved);
+                let restored = Workspace::restore(Some(&saved), &[], "/work/gespan");
+                assert_eq!(restored.window.bounds(cx).get_bounds().size, dimensions);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn window_state_preserves_fullscreen_when_backend_bounds_report_windowed(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = window(cx);
+        let normal_size = gpui::size(px(1440.), px(900.));
+        cx.simulate_window_resize(window.into(), normal_size);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+        cx.simulate_window_resize(window.into(), gpui::size(px(1920.), px(1080.)));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| {
+                // The test backend reproduces X11: fullscreen is tracked separately from bounds.
+                assert!(window.is_fullscreen());
+                assert!(matches!(
+                    window.inner_window_bounds(),
+                    gpui::WindowBounds::Windowed(_)
+                ));
+                let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
+                assert_eq!(*shell.latest_state.lock().unwrap(), saved);
+                let restored = Workspace::restore(Some(&saved), &[], "/work/gespan");
+                let bounds = restored.window.bounds(cx);
+                assert!(matches!(bounds, gpui::WindowBounds::Fullscreen(_)));
+                assert_eq!(bounds.get_bounds().size, normal_size);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn hovering_archive_preserves_history_and_does_not_select_the_row(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |session, _| {
+                    session.summary.cwd = "/work/gespan".into();
+                    session.summary.has_messages = true;
+                });
+                shell.sessions[&b].update(cx, |session, _| session.summary.has_messages = true);
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let row = visual
+            .debug_bounds(Box::leak(format!("sidebar-session-{a}").into_boxed_str()))
+            .unwrap();
+        visual.simulate_mouse_move(row.center(), None, Default::default());
+        visual.run_until_parked();
+        visual.refresh().unwrap();
+        let archive = visual
+            .debug_bounds(Box::leak(format!("archive-session-{a}").into_boxed_str()))
+            .expect("hover reveals Archive");
+        visual.simulate_click(archive.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                assert_eq!(
+                    shell.workspace.active,
+                    Some(b),
+                    "the archive click must not select its row"
+                );
+                assert!(!shell.workspace.tabs.contains(&a));
+                assert!(shell.sessions[&a].read(cx).summary.archived);
+                assert!(!shell.sidebar_session_ids(cx).contains(&a));
+                assert!(
+                    !locked(&shell.store)
+                        .unwrap()
+                        .load(a)
+                        .unwrap()
+                        .rows
+                        .is_empty()
+                );
+                shell.run_menu(MenuTarget::SessionFilter, "archived", None, window, cx);
+                assert!(shell.sidebar_session_ids(cx).contains(&a));
+                shell.toggle_archive(a, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, window, cx| {
+                assert!(!shell.sessions[&a].read(cx).summary.archived);
+                shell.run_menu(MenuTarget::SessionFilter, "clear", None, window, cx);
+                assert!(shell.sidebar_session_ids(cx).contains(&a));
+                assert_eq!(shell.workspace.active, Some(b));
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn working_marks_animate_independently_and_completed_replies_clear_when_seen(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, a, b) = window(cx);
+        let transcript = window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |session, cx| {
+                    session.busy = true;
+                    session.summary.cwd = "/work/gespan".into();
+                    session.summary.has_messages = true;
+                    cx.emit(SessionChanged);
+                });
+                shell.sessions[&b].read(cx).transcript.clone()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let before = transcript.read_with(cx, |view, _| view.render_passes);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(160));
+        cx.run_until_parked();
+        assert_eq!(
+            before,
+            transcript.read_with(cx, |view, _| view.render_passes)
+        );
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |session, cx| {
+                    session.busy = false;
+                    cx.emit(SessionChanged);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| {
+                assert!(
+                    shell.unseen_finished.contains(&a),
+                    "a reply completed in the background"
+                );
+                shell.open(a, window, cx);
+                assert!(
+                    !shell.unseen_finished.contains(&a),
+                    "opening it restores the provider mark"
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn hover_preview_waits_and_never_materializes_a_conversation(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        let (id, count) = window
+            .update(cx, |shell, window, cx| {
+                // Previews are available without loading a conversation.
+                let mut summary = locked(&shell.store)
+                    .unwrap()
+                    .create("codex", "/work/gespan")
+                    .unwrap();
+                summary.has_messages = true;
+                let id = summary.id;
+                shell.order.push(id);
+                shell.session_summaries.insert(id, summary);
+                let anchor = AnchorSlot::default();
+                anchor.set(Some(Bounds::new(
+                    window.mouse_position() - gpui::point(px(5.), px(5.)),
+                    gpui::size(px(20.), px(20.)),
+                )));
+                let count = shell.sessions.len();
+                shell.hover_session(id, anchor, true, true, window, cx);
+                assert!(shell.session_preview.is_none());
+                (id, count)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(130));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(
+                    shell.session_preview.as_ref().map(|preview| preview.id),
+                    Some(id)
+                );
+                assert_eq!(shell.sessions.len(), count);
+                assert!(!shell.sessions.contains_key(&id));
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn sidebar_rows_have_a_gap_and_preview_survives_crossing_into_the_card(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |session, _| {
+                    session.summary.cwd = "/work/gespan".into();
+                    session.summary.has_messages = true;
+                });
+                shell.sessions[&b].update(cx, |session, _| session.summary.has_messages = true);
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let first = visual
+            .debug_bounds(Box::leak(format!("sidebar-session-{b}").into_boxed_str()))
+            .unwrap();
+        let second = visual
+            .debug_bounds(Box::leak(format!("sidebar-session-{a}").into_boxed_str()))
+            .unwrap();
+        assert_eq!(first.size.height, px(28.));
+        assert_eq!(
+            second.top() - first.bottom(),
+            px(1.),
+            "rows retain their 1px gap"
+        );
+        let move_to = |position, cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_mouse_move(position, cx)
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.refresh().unwrap();
+        };
+        move_to(first.origin + gpui::point(px(20.), px(14.)), cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(130));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let (first, surface) = window
+            .update(cx, |shell, _, _| {
+                let preview = shell
+                    .session_preview
+                    .as_ref()
+                    .expect("hover opens a preview");
+                assert_eq!(preview.id, b);
+                (
+                    preview.anchor.get().unwrap(),
+                    preview.surface.get().unwrap(),
+                )
+            })
+            .unwrap();
+        // The close timer lets the pointer cross the 8px gap into the preview.
+        move_to(
+            gpui::point(first.right() + px(4.), first.top() + px(16.)),
+            cx,
+        );
+        move_to(surface.center(), cx);
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.session_preview.is_some());
+                assert!(
+                    shell.preview_close.is_none(),
+                    "entering the card cancels the close timer"
+                );
+            })
+            .unwrap();
+        move_to(second.origin + gpui::point(px(20.), px(16.)), cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(130));
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        window
+            .update(cx, |shell, window, cx| {
+                let preview = shell.session_preview.as_ref().unwrap();
+                assert_eq!(preview.id, a, "another row replaces the old preview");
+                assert_eq!(preview.anchor.get().unwrap().top() - first.bottom(), px(1.));
+                shell.open(a, window, cx);
+                assert!(
+                    shell.session_preview.is_none(),
+                    "selection dismisses the card"
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn high_usage_chip_opens_running_work_and_escape_closes_it(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(crate::popover::bind);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("resource-pressure-chip").is_none());
+        window
+            .update(visual, |shell, _, cx| {
+                shell
+                    .resources
+                    .update(cx, |monitor, cx| monitor.saturate(cx));
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let chip = visual.debug_bounds("resource-pressure-chip").unwrap();
+        let viewport = window.update(visual, |_, w, _| w.viewport_size()).unwrap();
+        assert!(
+            viewport.height - chip.bottom() < px(10.),
+            "the chip sits in the footer"
+        );
+        visual.simulate_click(chip.center(), Default::default());
+        visual.run_until_parked();
+        let dialog = visual.debug_bounds("resource-dialog").unwrap();
+        assert_eq!(dialog.size.width, px(418.));
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("resource-dialog").is_none());
+        assert!(visual.debug_bounds("resource-pressure-chip").is_some());
+    }
+    #[gpui::test]
+    fn usage_footer_follows_active_tabs_and_provider_changes(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                assert_eq!(shell.usage_footer.read(cx).kind(), Kind::Claude);
+                shell.open(a, w, cx);
+                assert_eq!(shell.usage_footer.read(cx).kind(), Kind::Codex);
+                shell.close(a, w, cx);
+                assert_eq!(shell.workspace.project, "/work/another-project");
+                assert_eq!(shell.workspace.active, None);
+                shell.open(b, w, cx);
+                assert_eq!(shell.usage_footer.read(cx).kind(), Kind::Claude);
+                shell.sessions[&b].update(cx, |conversation, cx| {
+                    conversation.summary.provider = "codex".into();
+                    cx.emit(SessionChanged);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.usage_footer.read(cx).kind(), Kind::Codex);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn context_menu_click_does_not_activate_the_tab_beneath_it(cx: &mut TestAppContext) {
+        let (window, a, b) = same_project_window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(a, w, cx);
+                let anchor = Anchor::Point(gpui::point(px(600.), px(5.)));
+                shell.open_menu(MenuTarget::Tab(b), anchor, w, cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        // The first action overlaps the tab strip. Pin it without selecting it.
+        let pin = visual.debug_bounds("menu-action-pin").unwrap();
+        visual.simulate_click(pin.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert_eq!(shell.workspace.tabs, [a, b]);
+                assert_eq!(shell.workspace.pinned_tabs, [TitleTab::Session(b)]);
+                assert_eq!(shell.workspace.active, Some(a));
+                assert!(shell.menu.is_none());
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_close_all_stays_in_the_selected_project(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(a, w, cx);
+                shell.run_menu(MenuTarget::Tab(a), "all", None, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, "/work/another-project");
+                assert_eq!(shell.visible_tabs(cx).len(), 1);
+                assert_eq!(shell.workspace.tabs.len(), 2);
+                let active = shell.workspace.active.unwrap();
+                assert!(![a, b].contains(&active));
+                assert!(!shell.sessions[&active].read(cx).summary.has_messages);
+                assert!(shell.sessions.contains_key(&a) && shell.sessions.contains_key(&b));
+                assert!(shell.history.back.iter().all(|id| *id == b));
+                assert!(shell.history.forward.is_empty());
+                let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
+                let saved: Workspace = serde_json::from_str(&saved).unwrap();
+                assert_eq!(saved.project, shell.workspace.project);
+                assert_eq!(saved.tabs, shell.workspace.tabs);
+                assert_eq!(saved.active, shell.workspace.active);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_new_and_split_requests_do_not_undo_project_navigation(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, a, b) = window(cx);
+        for split in [false, true] {
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.open(b, w, cx);
+                    if split {
+                        shell.split_session(SplitDir::Right, cx);
+                    } else {
+                        shell.create(Kind::Codex, cx);
+                    }
+                    shell.select_project("/work/another-project".into(), w, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.workspace.project, "/work/another-project");
+                    assert_eq!(shell.workspace.active, Some(a));
+                    assert_eq!(shell.workspace.tabs, [a, b]);
+                    assert!(shell.workspace.layouts.is_empty());
+                })
+                .unwrap();
+        }
+    }
+    #[gpui::test]
+    fn tab_lifecycle_closing_an_inactive_tab_keeps_notes_and_focus(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_notes(w, cx);
+                shell.close(a, w, cx);
+                assert!(shell.notes.is_some());
+                assert_eq!(shell.workspace.active, Some(b));
+                assert_eq!(shell.workspace.project, "/work/gespan");
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn closing_a_dictating_pane_cancels_its_dictation(cx: &mut TestAppContext) {
+        use crate::conversation::dictation::{self, DictationState};
+        use gespan_speech::protocol::{Event, Request};
+        let models = tempfile::tempdir().unwrap();
+        dictation::tests::make_ready(models.path(), &gespan_speech::catalog::PARAKEET_V2_EN);
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        let hub = cx.update(|cx| {
+            dictation::with_sink(
+                gespan_models::ModelStore::new(models.path().to_path_buf()),
+                move |r| log.borrow_mut().push(r),
+                cx,
+            )
+        });
+        let (window, a, _) = window(cx);
+        let (c, speaking) = window
+            .update(cx, |shell, w, cx| {
+                let summary = locked(&shell.store)
+                    .unwrap()
+                    .create("codex", "/work/another-project")
+                    .unwrap();
+                let c = summary.id;
+                shell.add(summary, cx);
+                shell.open(a, w, cx);
+                shell.workspace.split(c, SplitDir::Right);
+                shell.focus_pane(a, w, cx);
+                let speaking = shell.sessions[&a].read(cx).dictation.clone();
+                speaking.update(cx, |d, cx| d.toggle(cx));
+                (c, speaking)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        hub.read_with(cx, |s, _| s.emit(Event::Listening));
+        cx.run_until_parked();
+        assert!(speaking.read_with(cx, |d, _| d.dictating()));
+        sent.borrow_mut().clear();
+
+        // Focusing the other pane keeps listening; closing A's pane does not.
+        window
+            .update(cx, |shell, w, cx| {
+                shell.focus_pane(c, w, cx);
+                assert!(speaking.read(cx).dictating());
+                shell.close_pane(a, w, cx);
+                assert_eq!(shell.workspace.active, Some(c));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(*sent.borrow(), vec![Request::Cancel]);
+        assert_eq!(
+            speaking.read_with(cx, |d, _| d.state().clone()),
+            DictationState::Idle
+        );
+    }
+    #[gpui::test]
+    fn tab_lifecycle_closing_an_inactive_split_pane_keeps_notes(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                let summary = locked(&shell.store)
+                    .unwrap()
+                    .create("codex", "/work/another-project")
+                    .unwrap();
+                let c = summary.id;
+                shell.add(summary, cx);
+                shell.open(a, w, cx);
+                shell.workspace.split(c, SplitDir::Right);
+                shell.open(b, w, cx);
+                shell.open_notes(w, cx);
+                shell.close_pane(a, w, cx);
+                assert!(shell.notes.is_some());
+                assert_eq!(shell.workspace.active, Some(b));
+                assert_eq!(shell.workspace.tabs, [c, b]);
+                assert_eq!(shell.workspace.project, "/work/gespan");
+            })
+            .unwrap();
+    }
+    /// Splits `a` with a new session and closes that pane again, as cmd-d
+    /// then cmd-w do. Returns the split's id and a weak handle to its chat.
+    fn split_and_close(
+        window: WindowHandle<Shell>,
+        a: i64,
+        input: Option<&str>,
+        cx: &mut TestAppContext,
+    ) -> (i64, gpui::WeakEntity<Conversation>) {
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(a, w, cx);
+                shell.split_session(SplitDir::Right, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (split, chat) = window
+            .update(cx, |shell, w, cx| {
+                let split = shell.workspace.active.unwrap();
+                assert_ne!(split, a);
+                assert!(
+                    shell
+                        .workspace
+                        .layout(shell.workspace.tab_of(a).unwrap())
+                        .is_split()
+                );
+                let chat = shell.sessions[&split].clone();
+                if let Some(text) = input {
+                    chat.update(cx, |chat, cx| chat.set_draft_text(text.into(), cx));
+                }
+                shell.close_pane(split, w, cx);
+                // Still sliding out: the leaving pane keeps drawing its chat.
+                assert!(shell.sessions.contains_key(&split));
+                assert!(shell.workspace.tab_of(split).is_none());
+                (split, chat.downgrade())
+            })
+            .unwrap();
+        // The slide out ends; the next frame or visibility pass releases it.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.pane_motion = None;
+                shell.update_chat_visibility(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        (split, chat)
+    }
+    #[gpui::test]
+    fn closing_a_blank_split_pane_releases_its_chat(cx: &mut TestAppContext) {
+        let (window, a, _) = window(cx);
+        let (live, subscriptions) = window
+            .update(cx, |shell, _, _| {
+                (shell.sessions.len(), shell.session_observations.len())
+            })
+            .unwrap();
+        let mut splits = Vec::new();
+        // Repeated split/close cycles, as the soak runs them, must not
+        // accumulate chats or their subscriptions.
+        for _ in 0..4 {
+            let (split, chat) = split_and_close(window, a, None, cx);
+            assert!(
+                chat.upgrade().is_none(),
+                "the closed split's Conversation is still alive"
+            );
+            window
+                .update(cx, |shell, _, _| {
+                    assert!(!shell.sessions.contains_key(&split));
+                    assert!(!shell.session_observations.contains_key(&split));
+                    assert!(shell.closed_panes.is_empty());
+                    // Only the live chat goes: the session stays in history.
+                    assert!(shell.session_summaries.contains_key(&split));
+                    assert_eq!(shell.sessions.len(), live);
+                    assert_eq!(shell.session_observations.len(), subscriptions);
+                    assert!(
+                        !shell
+                            .workspace
+                            .layout(shell.workspace.tab_of(a).unwrap())
+                            .is_split()
+                    );
+                })
+                .unwrap();
+            splits.push(split);
+        }
+        // A released session opens again as a working chat.
+        let first = splits[0];
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(first, w, cx);
+                assert_eq!(shell.workspace.active, Some(first));
+                assert!(shell.sessions.contains_key(&first));
+                assert!(shell.session_observations.contains_key(&first));
+                assert!(!shell.closed_panes.contains(&first));
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn closing_a_split_pane_with_unsent_text_keeps_its_chat(cx: &mut TestAppContext) {
+        let (window, a, _) = window(cx);
+        let (split, chat) = split_and_close(window, a, Some("half a thought"), cx);
+        let chat = chat
+            .upgrade()
+            .expect("a chat with unsent text was released");
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(shell.sessions.contains_key(&split));
+                assert_eq!(chat.read(cx).draft_text(cx), "half a thought");
+                // Decided once: it is an ordinary chat from now on.
+                assert!(shell.closed_panes.is_empty());
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_pending_project_blanks_are_not_duplicated(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                for _ in 0..5 {
+                    shell.select_project("/work/empty".into(), w, cx);
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, "/work/empty");
+                assert_eq!(
+                    shell
+                        .sessions
+                        .values()
+                        .filter(|s| s.read(cx).summary.cwd == "/work/empty")
+                        .count(),
+                    1
+                );
+                assert!(shell.workspace.active.is_some());
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_close_all_shortcut_keeps_the_project(cx: &mut TestAppContext) {
+        let (window, a, _) = window(cx);
+        cx.update(bind_keys);
+        window
+            .update(cx, |shell, w, cx| shell.open(a, w, cx))
+            .unwrap();
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.simulate_keystrokes(window.into(), &format!("{modifier}-shift-w"));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, "/work/another-project");
+                assert_eq!(shell.visible_tabs(cx).len(), 1);
+                assert_eq!(shell.workspace.tabs.len(), 2);
+                let active = shell.workspace.active.unwrap();
+                assert!(!shell.sessions[&active].read(cx).summary.has_messages);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn bulk_close_shortcuts_keep_pinned_tabs(cx: &mut TestAppContext) {
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for keys in ["shift-w", "alt-t"] {
+            let (window, a, b) = same_project_window(cx);
+            cx.update(bind_keys);
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.toggle_pin_tab(TitleTab::Session(b), cx);
+                    shell.open(a, w, cx);
+                })
+                .unwrap();
+            cx.simulate_keystrokes(window.into(), &format!("{modifier}-{keys}"));
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, _, cx| {
+                    assert!(shell.workspace.tabs.contains(&b), "{keys} closed the pin");
+                    assert_eq!(shell.workspace.pinned_tabs, [TitleTab::Session(b)]);
+                    assert!(shell.visible_tabs(cx).contains(&TitleTab::Session(b)));
+                })
+                .unwrap();
+        }
+    }
+    #[gpui::test]
+    fn tab_lifecycle_close_stays_in_project_and_keeps_running_drafts(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.sessions[&b].update(cx, |s, cx| {
+                    s.busy = true;
+                    s.input.update(cx, |i, cx| {
+                        i.replace_text_in_range(None, "Keep this draft", w, cx)
+                    });
+                });
+                shell.close(b, w, cx);
+                assert!(shell.focus.is_focused(w));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert_eq!(shell.workspace.project, "/work/gespan");
+                let blank = shell.workspace.active.unwrap();
+                assert_ne!(blank, b);
+                assert_eq!(shell.workspace.tabs, [a, blank]);
+                assert!(!shell.sessions[&blank].read(cx).summary.has_messages);
+                assert!(shell.sessions[&b].read(cx).busy);
+                shell.open(b, w, cx);
+                assert_eq!(
+                    shell.sessions[&b].read(cx).input.read(cx).content.as_ref(),
+                    "Keep this draft"
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_opening_a_conversation_replaces_the_blank_tab(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.sessions[&b].update(cx, |s, _| s.summary.has_messages = true);
+                shell.close(b, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                let blank = shell.workspace.active.unwrap();
+                assert_eq!(shell.workspace.tabs, [a, blank]);
+                shell.open(b, w, cx);
+                assert_eq!(shell.workspace.tabs, [a, b]);
+                assert_eq!(shell.workspace.active, Some(b));
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_close_prefers_right_then_left_in_the_same_project(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                let mut extra = Vec::new();
+                for _ in 0..2 {
+                    let summary = locked(&shell.store)
+                        .unwrap()
+                        .create("codex", "/work/gespan")
+                        .unwrap();
+                    extra.push(summary.id);
+                    shell.add(summary, cx);
+                    shell.open(*extra.last().unwrap(), w, cx);
+                }
+                let (c, d) = (extra[0], extra[1]);
+                shell.open(c, w, cx);
+                shell.close(c, w, cx);
+                assert_eq!(shell.workspace.active, Some(d));
+                shell.close(b, w, cx);
+                assert_eq!(shell.workspace.active, Some(d));
+                let before = shell.workspace.tabs.clone();
+                shell.close(c, w, cx);
+                shell.run_menu(MenuTarget::Tab(c), "others", None, w, cx);
+                shell.run_menu(MenuTarget::Tab(d), "unknown", None, w, cx);
+                assert_eq!(shell.workspace.tabs, before);
+                assert_eq!(shell.workspace.active, Some(d));
+                shell.run_menu(MenuTarget::Tab(a), "others", None, w, cx);
+                assert_eq!(shell.workspace.tabs, [a, d]);
+                assert_eq!(shell.workspace.active, Some(d));
+                assert_eq!(shell.workspace.project, "/work/gespan");
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_project_switches_remember_the_last_focused_tab(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                let summary = locked(&shell.store)
+                    .unwrap()
+                    .create("codex", "/work/gespan")
+                    .unwrap();
+                let c = summary.id;
+                shell.add(summary, cx);
+                shell.open(c, w, cx);
+                shell.open(b, w, cx);
+                shell.select_project("/work/another-project".into(), w, cx);
+                assert_eq!(shell.workspace.active, Some(a));
+                shell.select_project("/work/gespan".into(), w, cx);
+                assert_eq!(shell.workspace.active, Some(b));
+                let saved = serde_json::to_string(&shell.workspace).unwrap();
+                let summaries: Vec<_> = shell
+                    .sessions
+                    .iter()
+                    .map(|(id, s)| (*id, s.read(cx).summary.cwd.clone()))
+                    .collect();
+                let restored = Workspace::restore(Some(&saved), &summaries, "/work/gespan");
+                assert_eq!(restored.project_focus["/work/gespan"], b);
+                assert_eq!(restored.project_focus["/work/another-project"], a);
+                assert_eq!(restored.active, Some(b));
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn tab_lifecycle_closing_a_file_only_tab_restores_the_project_chat(cx: &mut TestAppContext) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open_review(
+                    crate::review::ReviewTab::Commit {
+                        cwd: "/work/gespan".into(),
+                        sha: "abcdef1".into(),
+                        short_sha: "abcdef1".into(),
+                        subject: "Fix".into(),
+                    },
+                    w,
+                    cx,
+                );
+                let review = shell.reviews[&b].clone();
+                review.update(cx, |r, cx| {
+                    r.state.chat_hidden = true;
+                    r.close_active(cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, "/work/gespan");
+                assert!(shell.workspace.tabs.contains(&a));
+                assert!(!shell.reviews.contains_key(&b));
+                let active = shell.workspace.active.unwrap();
+                assert_eq!(shell.sessions[&active].read(cx).summary.cwd, "/work/gespan");
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn projects_without_tabs_land_on_one_reusable_blank_session(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        let blank = |shell: &Shell, cx: &App| {
+            let id = shell
+                .workspace
+                .active
+                .expect("a project always has an active session");
+            let summary = &shell.sessions[&id].read(cx).summary;
+            assert_eq!(summary.cwd, "/work/empty");
+            assert!(!summary.has_messages);
+            id
+        };
+        window
+            .update(cx, |shell, w, cx| {
+                shell.workspace.add_project("/work/empty");
+                shell.select_project("/work/empty".into(), w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (first, count) = window
+            .update(cx, |shell, w, cx| {
+                let id = blank(shell, cx);
+                // Close its tab, leave, and come back: the same blank returns.
+                shell.close(id, w, cx);
+                shell.open(b, w, cx);
+                shell.select_project("/work/empty".into(), w, cx);
+                (id, shell.sessions.len())
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(blank(shell, cx), first);
+                assert_eq!(shell.sessions.len(), count);
+                assert!(shell.workspace.tabs.contains(&first));
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn header_menu_switches_projects_from_its_picker(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+        });
+        let before = window
+            .update(cx, |shell, w, cx| {
+                let anchor = Anchor::Slot(shell.project_anchor.clone());
+                shell.open_menu(MenuTarget::Header, anchor, w, cx);
+                shell.workspace.project.clone()
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // The menu is the picker, its search field focused: take the next project.
+        cx.simulate_keystrokes(window.into(), "down enter");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.menu.is_none());
+                assert_ne!(shell.workspace.project, before);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    fn project_appearance_menu_edits_and_background_dialog_persist_per_project(
+        cx: &mut TestAppContext,
+    ) {
+        use gespan_core::project_appearance::{Background, COLORS, Effect, Scope};
+        let (window, _, active) = window(cx);
+        cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        // A right click on the rail's open project opens Project settings.
+        let row = visual.debug_bounds("rail-project-gespan").unwrap();
+        visual.simulate_event(gpui::MouseDownEvent {
+            position: row.center(),
+            button: gpui::MouseButton::Right,
+            modifiers: Default::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        visual.run_until_parked();
+        let name = visual.debug_bounds("project-appearance-name").unwrap();
+        visual.simulate_click(name.center(), Default::default());
+        visual.run_until_parked();
+        visual.simulate_keystrokes("secondary-a");
+        visual.simulate_input("Small");
+        visual.simulate_keystrokes("space");
+        visual.simulate_input("Studio");
+        visual.run_until_parked();
+        let settings = window
+            .update(visual, |shell, _, cx| {
+                let open = shell.menu.as_ref().unwrap();
+                assert!(
+                    open.target
+                        == MenuTarget::Project {
+                            path: "/work/gespan".into(),
+                        }
+                );
+                open.menu.read(cx).surface_region().get().unwrap()
+            })
+            .unwrap();
+        let controls = visual.debug_bounds("project-appearance-controls").unwrap();
+        let name = visual.debug_bounds("project-appearance-name").unwrap();
+        let logo = visual.debug_bounds("choose-project-logo").unwrap();
+        // TabGroupMenu's p-2 belongs to the whole card, including its actions.
+        for inset in [
+            controls.left() - settings.left(),
+            settings.right() - controls.right(),
+            name.top() - settings.top(),
+        ] {
+            assert_eq!(inset, px(9.), "8px of padding inside the card's 1px frame");
+        }
+        assert_eq!(name.left(), controls.left());
+        assert_eq!(logo.left() - controls.left(), px(2.));
+        assert_eq!(logo.top() - name.bottom(), px(8.));
+        assert_eq!(logo.size, gpui::size(px(36.), px(36.)));
+        let background = visual.debug_bounds("menu-action-background").unwrap();
+        assert_eq!(background.left() - settings.left(), px(9.));
+        assert_eq!(settings.right() - background.right(), px(9.));
+        let color = visual
+            .debug_bounds("project-color-4")
+            .expect("appearance controls in the flyout");
+        visual.simulate_click(color.center(), Default::default());
+        visual.run_until_parked();
+        let mascot = visual.debug_bounds("project-mascot-3").unwrap();
+        visual.simulate_click(mascot.center(), Default::default());
+        visual.run_until_parked();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, w, cx| {
+                assert!(shell.menu.is_none());
+                assert_eq!(shell.project_label("/work/gespan"), "Small Studio");
+                let appearance = shell
+                    .workspace
+                    .project_appearance
+                    .get_mut("/work/gespan")
+                    .unwrap();
+                assert_eq!(appearance.color, Some(COLORS[4]));
+                assert_eq!(appearance.mascot.as_deref(), Some("cat"));
+                appearance.background = Some(Background {
+                    path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/gespan.png").into(),
+                    ..Default::default()
+                });
+                // The other project holds only the colour it was given.
+                let other = &shell.workspace.project_appearance["/work/another-project"];
+                assert_eq!(
+                    *other,
+                    gespan_core::project_appearance::ProjectAppearance {
+                        color: other.color,
+                        ..Default::default()
+                    }
+                );
+                shell.open_menu(
+                    MenuTarget::Project {
+                        path: "/work/gespan".into(),
+                    },
+                    Anchor::Point(gpui::point(px(300.), px(60.))),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let card = window
+            .update(visual, |shell, _, cx| {
+                let menu = shell.menu.as_ref().unwrap().menu.read(cx);
+                menu.surface_region().get().unwrap()
+            })
+            .unwrap();
+        let background_row = visual.debug_bounds("menu-action-background").unwrap();
+        let last_row = visual.debug_bounds("menu-action-delete").unwrap();
+        assert_eq!(background_row.left() - card.left(), px(9.));
+        assert_eq!(card.right() - background_row.right(), px(9.));
+        assert_eq!(background_row.size.height, px(32.));
+        assert_eq!(card.bottom() - last_row.bottom(), px(9.));
+        visual.simulate_click(background_row.center(), Default::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("project-background-dialog").is_some());
+        let dialog = visual.debug_bounds("project-background-dialog").unwrap();
+        let header = visual.debug_bounds("background-dialog-header").unwrap();
+        let preview = visual.debug_bounds("background-dialog-preview").unwrap();
+        let change = visual
+            .debug_bounds("project-settings-Change image")
+            .unwrap();
+        let effect = visual.debug_bounds("background-effect-row").unwrap();
+        let scope = visual.debug_bounds("background-scope-row").unwrap();
+        let scope_control = visual.debug_bounds("background-scope-control").unwrap();
+        let empty_row = visual.debug_bounds("background-empty-row").unwrap();
+        let session_row = visual.debug_bounds("background-session-row").unwrap();
+        let remove = visual
+            .debug_bounds("project-settings-Remove background image")
+            .unwrap();
+        // The project background dialog's box metrics.
+        assert_eq!(dialog.size.width, px(418.));
+        assert_eq!(preview.size, gpui::size(px(386.), px(162.)));
+        assert_eq!(preview.left() - dialog.left(), px(16.));
+        assert_eq!(preview.top() - header.bottom(), px(16.));
+        assert_eq!(change.top() - preview.bottom(), px(8.));
+        assert_eq!(change.size.height, px(32.));
+        assert_eq!(effect.size.height, px(57.5));
+        assert_eq!(scope_control.size, gpui::size(px(176.), px(32.)));
+        for (before, after) in [
+            (effect, scope),
+            (scope, empty_row),
+            (empty_row, session_row),
+            (session_row, remove),
+        ] {
+            assert_eq!(after.top() - before.bottom(), px(20.));
+        }
+        assert_eq!(dialog.bottom() - remove.bottom(), px(16.));
+        window
+            .update(visual, |_, w, _| {
+                assert_eq!(
+                    w.painted_quads()
+                        .iter()
+                        .filter(|q| q.background == content(0.15).into()
+                            && q.bounds.size.width.0 == 172. * w.scale_factor()
+                            && q.bounds.size.height.0 == 4. * w.scale_factor())
+                        .count(),
+                    2
+                );
+            })
+            .unwrap();
+        let effect_trigger = visual.debug_bounds("project-background-effect").unwrap();
+        assert_eq!(effect_trigger.size, gpui::size(px(144.), px(36.)));
+        assert_eq!(effect_trigger.right(), preview.right());
+        visual.simulate_click(effect_trigger.center(), Default::default());
+        visual.run_until_parked();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("project-background-dialog").is_some());
+        assert!(visual.debug_bounds("project-settings-Haze").is_none());
+        visual.simulate_click(effect_trigger.center(), Default::default());
+        visual.run_until_parked();
+        for selector in ["project-settings-Haze", "project-settings-Empty only"] {
+            let bounds = visual.debug_bounds(selector).unwrap();
+            visual.simulate_click(bounds.center(), Default::default());
+            visual.run_until_parked();
+        }
+        let opacity = visual.debug_bounds("empty-background-opacity").unwrap();
+        visual.simulate_click(opacity.center(), Default::default());
+        visual.simulate_keystrokes("right");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                let background = shell.workspace.project_appearance["/work/gespan"]
+                    .background
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(background.effect, Effect::GradientBlur);
+                assert_eq!(background.scope, Scope::Empty);
+                assert!((background.empty_opacity - 0.36).abs() < 0.001);
+                let restored = Workspace::restore(
+                    Some(&serde_json::to_string(&shell.workspace).unwrap()),
+                    &[(active, "/work/gespan".into())],
+                    "/work/gespan",
+                );
+                assert_eq!(
+                    restored.project_appearance,
+                    shell.workspace.project_appearance
+                );
+            })
+            .unwrap();
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.background_dialog.is_none())
+            })
+            .unwrap();
+        assert!(visual.debug_bounds("project-chat-background").is_some());
+        // Empty-only backgrounds disappear once a conversation has messages.
+        window
+            .update(visual, |shell, _, cx| {
+                shell.sessions[&active].update(cx, |session, cx| {
+                    session.summary.has_messages = true;
+                    cx.notify();
+                });
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("project-chat-background").is_none());
+        visual.simulate_resize(gpui::size(px(820.), px(520.)));
+        window
+            .update(visual, |shell, w, cx| {
+                shell.open_background_dialog("/work/gespan".into(), w, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        let compact = visual.debug_bounds("project-background-dialog").unwrap();
+        let body = visual.debug_bounds("background-dialog-body").unwrap();
+        assert!(compact.top() >= px(16.));
+        assert!(compact.bottom() <= px(504.));
+        assert!(body.bottom() <= compact.bottom());
+    }
+    #[gpui::test]
+    fn theme_colors_dialog_saves_a_project_theme_and_can_return_to_app_colors(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| {
+            input::bind(cx);
+            crate::popover::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        let project = window
+            .update(cx, |shell, w, cx| {
+                let project = shell.workspace.project.clone();
+                shell.open_project_theme(project.clone(), w, cx);
+                project
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let theme = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, _| shell.appearance(&project).theme)
+                .unwrap()
+        };
+        assert_eq!(theme(cx), None, "opening the dialog alone changes nothing");
+        // The modal centers itself once its height is measured.
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let dialog = visual.debug_bounds("project-theme-dialog").unwrap();
+        assert!(dialog.top() >= px(16.));
+        let harbor = visual.debug_bounds("project-theme-palette-harbor").unwrap();
+        visual.simulate_click(harbor.center(), gpui::Modifiers::none());
+        let red = visual.debug_bounds("project-theme-accent-4").unwrap();
+        visual.simulate_click(red.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        let saved = theme(visual).expect("the first pick gives the project its colors");
+        assert_eq!(saved.workspace_theme, "harbor");
+        assert_eq!(saved.accent_color.as_deref(), Some("#ef4444"));
+        assert_eq!(crate::theme::accent_color(), gpui::rgb(0xef4444).into());
+        let reset = visual
+            .debug_bounds("project-settings-Use app colors")
+            .unwrap();
+        visual.simulate_click(reset.center(), gpui::Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(theme(visual), None);
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.background_dialog.is_none())
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn backgrounds_survive_tab_and_notes_switches_until_the_tab_closes(cx: &mut TestAppContext) {
+        use gespan_core::project_appearance::{Background, Effect, ProjectAppearance};
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                for path in ["/work/another-project", "/work/gespan"] {
+                    shell.workspace.project_appearance.insert(
+                        path.into(),
+                        ProjectAppearance {
+                            background: Some(Background {
+                                path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets/gespan.png")
+                                    .into(),
+                                effect: Effect::Dither,
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    );
+                }
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let background_b = window
+            .update(cx, |shell, _, _| shell.backgrounds[&b].clone())
+            .unwrap();
+        let image_b =
+            background_b.read_with(cx, |background, _| background.prepared_image().unwrap());
+        window
+            .update(cx, |shell, w, cx| shell.open(a, w, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let background_a = window
+            .update(cx, |shell, _, _| shell.backgrounds[&a].clone())
+            .unwrap();
+        let image_a =
+            background_a.read_with(cx, |background, _| background.prepared_image().unwrap());
+        assert!(
+            Arc::ptr_eq(&image_a, &image_b),
+            "projects using the same artwork share its texture"
+        );
+        for _ in 0..3 {
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.open(b, w, cx);
+                    shell.create(Kind::Codex, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, w, cx| {
+                    let new = shell.workspace.active.unwrap();
+                    assert_ne!(new, b);
+                    let prepared = shell.backgrounds[&new].read(cx).prepared_image().unwrap();
+                    assert!(
+                        Arc::ptr_eq(&prepared, &image_b),
+                        "new tabs must reuse the already decoded artwork"
+                    );
+                    shell.close(new, w, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+        for id in [b, a, b, a, b] {
+            window
+                .update(cx, |shell, w, cx| shell.open(id, w, cx))
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, _, cx| {
+                    for (id, background, image) in
+                        [(a, &background_a, &image_a), (b, &background_b, &image_b)]
+                    {
+                        assert_eq!(
+                            shell.backgrounds[&id].entity_id(),
+                            background.entity_id(),
+                            "hidden tabs retain the original background view"
+                        );
+                        let prepared = shell.backgrounds[&id].read(cx).prepared_image().unwrap();
+                        assert!(
+                            Arc::ptr_eq(&prepared, image),
+                            "switching tabs must not regenerate the texture"
+                        );
+                    }
+                })
+                .unwrap();
+        }
+        window
+            .update(cx, |shell, w, cx| shell.open_notes(w, cx))
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert_eq!(shell.backgrounds.len(), 2);
+                shell.open(b, w, cx);
+                shell.close(a, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(
+                    !shell.backgrounds.contains_key(&a),
+                    "closing a tab releases its background"
+                );
+                assert_eq!(shell.backgrounds[&b].entity_id(), background_b.entity_id());
+                assert!(Arc::ptr_eq(
+                    &shell.backgrounds[&b].read(cx).prepared_image().unwrap(),
+                    &image_b
+                ));
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn sidebar_shortcut_keeps_working_after_hiding_focused_search(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| {
+            input::bind(cx);
+            bind_keys(cx);
+        });
+        window
+            .update(cx, |shell, w, cx| shell.focus_search(w, cx))
+            .unwrap();
+        cx.refresh().unwrap();
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for visible in [false, true, false, true] {
+            cx.simulate_keystrokes(window.into(), &format!("{m}-b"));
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.workspace.sidebar_visible, visible)
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn right_panel_shortcut_keeps_working_after_hiding_focused_history(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            bind_keys(cx);
+        });
+        window
+            .update(cx, |shell, w, cx| {
+                shell.toggle_right_panel(w, cx);
+                let panel = shell.right_panel.clone().unwrap();
+                panel.update(cx, |p, cx| {
+                    p.select(crate::right_panel::RightTab::Graph, cx)
+                });
+                let history = panel.read(cx).history.clone();
+                w.focus(&history.focus_handle(cx), cx);
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for open in [false, true, false, true] {
+            cx.simulate_keystrokes(window.into(), &format!("{m}-shift-b"));
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.workspace.right_panel_open, open)
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn workspace_style_shortcut_toggles_from_the_focused_composer(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            bind_keys(cx);
+            crate::input::bind(cx);
+        });
+        window
+            .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+            .unwrap();
+        cx.refresh().unwrap();
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for boxy in [true, false] {
+            cx.simulate_keystrokes(window.into(), &format!("{m}-alt-l"));
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.workspace.new_layout_boxy, boxy);
+                    assert!(!shell.workspace.right_panel_open);
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn title_tabs_draw_their_own_session_marks(cx: &mut TestAppContext) {
+        let (window, a, _) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |session, cx| {
+                    session.busy = true;
+                    cx.emit(SessionChanged);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                // One entity drawn in both the sidebar and the cached tab strip
+                // only repaints along one path, freezing the tab's spinner.
+                assert_ne!(
+                    shell.tab_marks[&a].entity_id(),
+                    shell.session_marks[&a].entity_id()
+                );
+                assert!(shell.tab_marks[&a].read(cx).state() == MarkState::Working);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn switching_workspace_style_with_working_session_marks_keeps_cached_paint_valid(
+        cx: &mut TestAppContext,
+    ) {
+        use std::time::Duration;
+        let (window, a, b) = window(cx);
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::input::bind(cx);
+        });
+        window
+            .update(cx, |shell, w, cx| {
+                for id in [a, b] {
+                    shell.sessions[&id].update(cx, |session, cx| {
+                        session.summary.cwd = "/work/gespan".into();
+                        session.summary.has_messages = true;
+                        cx.emit(SessionChanged);
+                    });
+                }
+                shell.sessions[&a].update(cx, |session, cx| {
+                    session.busy = true;
+                    cx.emit(SessionChanged);
+                });
+                shell.focus_active(w, cx);
+                shell.toggle_right_panel(w, cx);
+                for _ in 0..30 {
+                    shell.workspace.tabs.extend([a, b]);
+                }
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+        draw(cx);
+        // Reusing the sidebar after an earlier sibling shrinks relocates its
+        // text cache. A subsequent uncached slide must not replay old indices.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.workspace.tabs.truncate(2);
+                shell.tabs_frame.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            })
+            .unwrap();
+        draw(cx);
+        window
+            .update(cx, |shell, w, cx| shell.toggle_sidebar(w, cx))
+            .unwrap();
+        draw(cx);
+        for step in 0..20 {
+            for _ in 0..5 {
+                cx.executor().advance_clock(Duration::from_millis(20));
+                cx.run_until_parked();
+                cx.update_window(window.into(), |_, w, cx| {
+                    w.simulate_next_frame(cx);
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            }
+            window
+                .update(cx, |shell, w, cx| {
+                    if step % 3 == 0 {
+                        shell.toggle_sidebar(w, cx);
+                    }
+                    shell.toggle_workspace_style(cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn titlebar_panel_buttons_keep_window_bounds_for_single_and_double_clicks(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        window
+            .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let original = window.update(cx, |_, w, _| w.window_bounds()).unwrap();
+        for selector in ["toggle-sidebar", "toggle-right-panel"] {
+            for click_count in [1, 2, 1, 2] {
+                let position = cx.debug_bounds(selector).unwrap().center();
+                cx.simulate_mouse_move(position, None, Default::default());
+                cx.run_until_parked();
+                let before = window
+                    .update(cx, |shell, _, _| {
+                        (
+                            shell.workspace.sidebar_visible,
+                            shell.workspace.right_panel_open,
+                        )
+                    })
+                    .unwrap();
+                cx.simulate_event(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count,
+                    first_mouse: false,
+                    modifiers: Default::default(),
+                });
+                cx.simulate_event(gpui::MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    click_count,
+                    modifiers: Default::default(),
+                });
+                cx.run_until_parked();
+                window
+                    .update(cx, |shell, w, _| {
+                        assert_eq!(w.window_bounds(), original);
+                        if selector == "toggle-sidebar" {
+                            assert_eq!(shell.workspace.sidebar_visible, !before.0);
+                        } else {
+                            assert_eq!(shell.workspace.right_panel_open, !before.1);
+                        }
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn panel_heads_itself_with_text_tabs_while_session_tabs_run_over_it(cx: &mut TestAppContext) {
+        for boxy in [false, true] {
+            let (window, _, _) = window(cx);
+            cx.update(|cx| cx.set_reduce_motion(true));
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.workspace.new_layout_boxy = boxy;
+                    shell.layout_changed(cx);
+                    shell.git.update(cx, |git, _| {
+                        git.stats = Some(gespan_core::scm::DiffStats {
+                            files: 2,
+                            additions: 5,
+                            deletions: 0,
+                        });
+                    });
+                    shell.toggle_right_panel(w, cx);
+                })
+                .unwrap();
+            let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            cx.run_until_parked();
+            let frame = cx.debug_bounds("right-panel-frame").unwrap();
+            let strip = cx.debug_bounds("right-panel-tabs").unwrap();
+            let toggle = cx.debug_bounds("toggle-right-panel").unwrap();
+            // The row heads the panel card.
+            assert_eq!(strip.size.height, px(PANE_HEADER_HEIGHT), "{boxy}");
+            assert!(
+                (strip.top() - frame.top()).abs() <= px(1.),
+                "{boxy}: {strip:?}"
+            );
+            assert!(
+                strip.left() >= frame.left() && strip.right() <= frame.right(),
+                "{boxy}"
+            );
+            let head = cx.debug_bounds("page-head").unwrap();
+            if boxy {
+                // The page head spans the workspace; the panel starts below.
+                assert!(toggle.bottom() <= strip.top(), "{boxy}");
+                assert!(frame.top() >= head.bottom() - px(0.5), "{frame:?} {head:?}");
+            } else {
+                // The page head heads the content card only, beside the
+                // panel's own card, and the toggle ends it.
+                assert!(head.right() <= frame.left(), "{head:?} {frame:?}");
+                assert!(toggle.right() <= frame.left(), "{toggle:?} {frame:?}");
+            }
+            assert!(cx.debug_bounds("project-tabs-separator").is_none());
+            let tabs = [
+                "right-panel-tab-Overview",
+                "right-panel-tab-Explorer",
+                "right-panel-tab-Changes",
+                "right-panel-tab-History",
+            ]
+            .map(|id| cx.debug_bounds(id).unwrap());
+            // A chat's Overview, then Explorer, Changes, History, evenly.
+            assert!(tabs.windows(2).all(|t| t[0].right() <= t[1].left()));
+            for tab in &tabs {
+                assert!(
+                    (tab.size.width - tabs[0].size.width).abs() <= px(1.),
+                    "{boxy}: equal tabs {tabs:?}"
+                );
+            }
+            assert!(
+                tabs[3].right() - tabs[0].left() > strip.size.width * 0.9,
+                "{boxy}: the tabs fill the row: {strip:?} {tabs:?}"
+            );
+            // The toggle is the corner's only control; the Changes tab
+            // carries the diff stat.
+            for control in [
+                "project-diff-stat",
+                "titlebar-file-search",
+                "titlebar-open-in-editor",
+            ] {
+                assert!(cx.debug_bounds(control).is_none(), "{boxy}: {control}");
+            }
+            for (selector, tab, header) in [
+                (
+                    "right-panel-tab-Changes",
+                    crate::right_panel::RightTab::Changes,
+                    "changes-header",
+                ),
+                (
+                    "right-panel-tab-History",
+                    crate::right_panel::RightTab::Graph,
+                    "history-toolbar",
+                ),
+                (
+                    "right-panel-tab-Explorer",
+                    crate::right_panel::RightTab::Files,
+                    "explorer-header",
+                ),
+            ] {
+                let bounds = cx.debug_bounds(selector).unwrap();
+                cx.simulate_click(bounds.center(), Default::default());
+                cx.run_until_parked();
+                window
+                    .update(cx, |shell, _, cx| {
+                        let panel = shell.right_panel.as_ref().unwrap().read(cx);
+                        assert_eq!(panel.tab(), tab);
+                    })
+                    .unwrap();
+                let header = cx.debug_bounds(header).unwrap();
+                assert_eq!(
+                    header.top(),
+                    strip.bottom(),
+                    "{boxy}: {selector} opens below the row"
+                );
+            }
+            // Closed, the corner is the toggle alone and the tabs go with
+            // the panel.
+            window
+                .update(cx, |shell, w, cx| shell.toggle_right_panel(w, cx))
+                .unwrap();
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("toggle-right-panel").is_some());
+            assert!(
+                cx.debug_bounds("right-panel-tab-Changes").is_none(),
+                "{boxy}"
+            );
+            for control in [
+                "project-diff-stat",
+                "titlebar-file-search",
+                "titlebar-open-in-editor",
+            ] {
+                assert!(
+                    cx.debug_bounds(control).is_none(),
+                    "{boxy} closed: {control}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn panel_tab_switches_and_animated_reversals_keep_shortcuts_live(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            bind_keys(cx);
+        });
+        window
+            .update(cx, |shell, w, cx| {
+                shell.focus_active(w, cx);
+                shell.toggle_right_panel(w, cx);
+                shell.open_review(
+                    crate::review::ReviewTab::File {
+                        cwd: "/work/gespan".into(),
+                        path: "README.md".into(),
+                    },
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        for width in [
+            crate::right_panel::WIDTH_MIN,
+            420.,
+            crate::right_panel::WIDTH_DEFAULT,
+        ] {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.workspace.right_panel_width = width;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let frame = cx.debug_bounds("right-panel-frame").unwrap();
+            let strip = cx.debug_bounds("right-panel-tabs").unwrap();
+            assert!(
+                strip.left() >= frame.left() && strip.right() <= frame.right(),
+                "the panel's tab row follows its width: {strip:?} in {frame:?}"
+            );
+        }
+        // The panel's own edge resizes it; the title bar keeps no grip.
+        assert!(cx.debug_bounds("titlebar-right-panel-resize").is_none());
+        let handle = cx.debug_bounds("right-panel-resize").unwrap();
+        let start = handle.center();
+        let end = start - gpui::point(px(40.), px(0.));
+        cx.simulate_event(MouseDownEvent {
+            position: start,
+            button: MouseButton::Left,
+            click_count: 1,
+            first_mouse: false,
+            modifiers: Default::default(),
+        });
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Default::default());
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: end,
+            button: MouseButton::Left,
+            click_count: 1,
+            modifiers: Default::default(),
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(
+                    shell.workspace.right_panel_width,
+                    crate::right_panel::WIDTH_DEFAULT + 40.
+                );
+                assert!(shell.right_resize.is_none());
+            })
+            .unwrap();
+        assert!(cx.debug_bounds("project-tabs-separator").is_none());
+        for (selector, header) in [
+            ("right-panel-tab-History", "history-toolbar"),
+            ("right-panel-tab-Changes", "changes-header"),
+            ("right-panel-tab-Explorer", "explorer-header"),
+        ] {
+            let tab = cx.debug_bounds(selector).unwrap();
+            cx.simulate_click(tab.center(), Default::default());
+            cx.run_until_parked();
+            // Each tool's header follows the panel's tab row. (The row heads
+            // the panel's own card, so it no longer lines up with the
+            // open-file tabs under the page head.)
+            let strip = cx.debug_bounds("right-panel-tabs").unwrap();
+            assert_eq!(cx.debug_bounds(header).unwrap().top(), strip.bottom());
+            window
+                .update(cx, |shell, w, cx| {
+                    assert!(
+                        shell
+                            .right_panel
+                            .as_ref()
+                            .unwrap()
+                            .focus_handle(cx)
+                            .contains_focused(w, cx)
+                    );
+                })
+                .unwrap();
+        }
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for open in [false, true, false, true, false] {
+            cx.simulate_keystrokes(&format!("{m}-shift-b"));
+            cx.run_until_parked();
+            window
+                .update(cx, |shell, w, cx| {
+                    assert_eq!(shell.workspace.right_panel_open, open);
+                    assert!(shell.focus.contains_focused(w, cx));
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_toggle_holds_still_and_history_follows_the_sidebar(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let width = window
+            .update(cx, |shell, _, _| {
+                assert!(shell.workspace.sidebar_visible);
+                shell.workspace.sidebar_width
+            })
+            .unwrap();
+        let open_toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        let open_forward = cx.debug_bounds("visit-forward").unwrap();
+        window
+            .update(cx, |shell, window, cx| shell.toggle_sidebar(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        let closed_toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        let closed_back = cx.debug_bounds("visit-back").unwrap();
+        let closed_forward = cx.debug_bounds("visit-forward").unwrap();
+        // The toggle sits just past the traffic lights either way.
+        assert_eq!(open_toggle.origin, closed_toggle.origin);
+        assert_eq!(open_toggle.left(), px(TRAFFIC_LIGHTS));
+        // Open, history rides the sidebar's edge, inside its `pr-1.5`.
+        assert_eq!(open_forward.right(), px(width - 6.));
+        // Closed, it follows the toggle directly.
+        assert_eq!(closed_back.left(), closed_toggle.right());
+        assert_eq!(closed_forward.right(), px(TRAFFIC_LIGHTS + 72.));
+        // Fullscreen hides the native buttons, and the toggle takes their room.
+        window
+            .update(cx, |_, window, _| window.toggle_fullscreen())
+            .unwrap();
+        cx.run_until_parked();
+        window.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("toggle-sidebar").unwrap().left(),
+            px(NO_TRAFFIC_LIGHTS)
+        );
+        assert_eq!(
+            cx.debug_bounds("visit-forward").unwrap().right(),
+            px(NO_TRAFFIC_LIGHTS + 72.)
+        );
+    }
+    #[gpui::test]
+    fn collapsed_sidebar_peeks_from_the_edge_and_the_toggle(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| shell.toggle_sidebar(window, cx))
+            .unwrap();
+        cx.run_until_parked();
+        let width = window
+            .update(cx, |shell, _, _| shell.workspace.sidebar_width)
+            .unwrap();
+        let open = |cx: &mut gpui::VisualTestContext| {
+            window.update(cx, |shell, _, _| shell.peek_open()).unwrap()
+        };
+        assert!(cx.debug_bounds("sidebar-peek").is_none());
+        // The window's left edge peeks it out, below the title bar.
+        cx.simulate_mouse_move(gpui::point(px(2.), px(20.)), None, Default::default());
+        assert!(!open(cx));
+        cx.simulate_mouse_move(gpui::point(px(2.), px(300.)), None, Default::default());
+        cx.run_until_parked();
+        assert!(open(cx));
+        let panel = cx.debug_bounds("sidebar-peek").unwrap();
+        assert_eq!(panel.left(), px(6.));
+        assert_eq!(panel.top(), px(TITLE_BAR_HEIGHT));
+        assert_eq!(panel.size.width, px(width));
+        // Crossing onto the panel keeps it out; leaving it puts it away after
+        // a grace period.
+        cx.simulate_mouse_move(gpui::point(px(100.), px(300.)), None, Default::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+        assert!(open(cx));
+        cx.simulate_mouse_move(
+            gpui::point(px(width + 200.), px(300.)),
+            None,
+            Default::default(),
+        );
+        cx.run_until_parked();
+        assert!(open(cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(!open(cx));
+        assert!(cx.debug_bounds("sidebar-peek").is_none());
+        // Hovering the toggle peeks it too, and a click elsewhere dismisses it.
+        let toggle = cx.debug_bounds("toggle-sidebar").unwrap();
+        cx.simulate_mouse_move(toggle.center(), None, Default::default());
+        cx.run_until_parked();
+        assert!(open(cx));
+        cx.simulate_click(gpui::point(px(width + 200.), px(300.)), Default::default());
+        cx.run_until_parked();
+        assert!(!open(cx));
+        // Docking the sidebar drops the peek, and an open sidebar never peeks.
+        cx.simulate_mouse_move(toggle.center(), None, Default::default());
+        cx.run_until_parked();
+        assert!(open(cx));
+        cx.simulate_click(toggle.center(), Default::default());
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.workspace.sidebar_visible);
+                assert!(shell.sidebar_peek.is_none());
+            })
+            .unwrap();
+        cx.simulate_mouse_move(gpui::point(px(2.), px(300.)), None, Default::default());
+        cx.run_until_parked();
+        assert!(!open(cx));
+    }
+    #[gpui::test]
+    fn boxy_collapsed_sidebar_peeks_too(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, window, cx| {
+                shell.workspace.new_layout_boxy = true;
+                shell.layout_changed(cx);
+                shell.toggle_sidebar(window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let open = |cx: &mut gpui::VisualTestContext| {
+            window.update(cx, |shell, _, _| shell.peek_open()).unwrap()
+        };
+        cx.simulate_mouse_move(gpui::point(px(2.), px(300.)), None, Default::default());
+        cx.run_until_parked();
+        assert!(open(cx));
+        assert!(cx.debug_bounds("sidebar-peek").is_some());
+    }
+
+    #[gpui::test]
+    fn new_boxy_layout_runs_the_sidebar_and_workspace_full_height(cx: &mut TestAppContext) {
+        crate::theme::configure(&crate::settings::Preferences::default(), false);
+        let (window, _, _) = window(cx);
+        let frames = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            window
+                .update(cx, |_, w, _| {
+                    let (blur, radius) = (24., 15.);
+                    let marker = gpui::backdrop_blur_marker(blur * w.scale_factor());
+                    assert!(
+                        w.painted_quads().iter().any(|q| q.border_color == marker
+                            && q.corner_radii.top_left.0 == radius * w.scale_factor()),
+                        "composer frosting keeps the same blur and radius in both layouts"
+                    );
+                })
+                .unwrap();
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            (
+                visual.debug_bounds("sidebar-frame"),
+                visual.debug_bounds("main-pane-frame").unwrap(),
+                visual.debug_bounds("page-head").unwrap(),
+            )
+        };
+        let (sidebar, main, tabs) = frames(cx);
+        let sidebar = sidebar.unwrap();
+        // Rounded: no title bar row. The sidebar runs the window's height
+        // and the content card, page head first, sits beside it.
+        assert_eq!(sidebar.top(), px(0.));
+        assert_eq!(main.top(), px(0.));
+        assert!(tabs.top() >= main.top() && tabs.bottom() <= main.bottom());
+        window
+            .update(cx, |shell, _, cx| {
+                shell.workspace.new_layout_boxy = true;
+                shell.layout_changed(cx)
+            })
+            .unwrap();
+        let (sidebar, main, tabs) = frames(cx);
+        let sidebar = sidebar.unwrap();
+        assert_eq!(sidebar.top(), px(0.));
+        // The page head is its own row over the workspace and the panel.
+        assert_eq!(main.top(), px(page_head::PAGE_HEAD_HEIGHT));
+        assert!(tabs.bottom() <= main.top());
+        assert_eq!(main.left(), sidebar.right());
+        // The page head lives in the workspace column, beside the sidebar.
+        assert!(tabs.left() >= main.left());
+        // The right panel toggle holds the window's corner and ends the
+        // page head.
+        let corner = |cx: &mut TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds("toggle-right-panel")
+                .unwrap()
+        };
+        let closed_corner = corner(cx);
+        // Centred in the head above its 1px bottom border.
+        let centred = px((page_head::PAGE_HEAD_HEIGHT - 1.) / 2. - 12.);
+        assert_eq!(closed_corner.top(), centred);
+        assert!(tabs.contains(&closed_corner.center()));
+        window
+            .update(cx, |shell, w, cx| {
+                cx.set_reduce_motion(true);
+                shell.toggle_right_panel(w, cx);
+            })
+            .unwrap();
+        let (_, main_open, _) = frames(cx);
+        assert_eq!(corner(cx), closed_corner);
+        assert!(main_open.right() < main.right());
+        // Open, the panel's tabs head it below the page head as it is
+        // resized; the toggle stays at the window's right edge.
+        for width in [
+            crate::right_panel::WIDTH_MIN,
+            420.,
+            crate::right_panel::WIDTH_MAX,
+        ] {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell.workspace.right_panel_width = width;
+                    cx.notify();
+                })
+                .unwrap();
+            let (_, main, tabs) = frames(cx);
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            let explorer = visual.debug_bounds("right-panel-tab-Explorer").unwrap();
+            let changes = visual.debug_bounds("right-panel-tab-Changes").unwrap();
+            let history = visual.debug_bounds("right-panel-tab-History").unwrap();
+            assert!(explorer.left() > main.right());
+            assert!(explorer.top() >= closed_corner.bottom());
+            assert_eq!(history.top(), explorer.top());
+            assert!(explorer.right() <= changes.left() && changes.right() <= history.left());
+            assert!(tabs.bottom() <= explorer.top());
+            assert_eq!(corner(cx), closed_corner);
+        }
+        let history = gpui::VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("right-panel-tab-History")
+            .expect("the panel heads itself with its tabs");
+        assert!(history.top() >= closed_corner.bottom());
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_click(history.center(), Default::default());
+        visual.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let panel = shell.right_panel.clone().unwrap();
+                assert_eq!(panel.read(cx).tab(), crate::right_panel::RightTab::Graph);
+                assert_eq!(
+                    shell.workspace.right_panel_tab,
+                    crate::right_panel::RightTab::Graph
+                );
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, w, cx| {
+                shell.toggle_right_panel(w, cx);
+                cx.set_reduce_motion(false);
+            })
+            .unwrap();
+        frames(cx);
+        assert!(
+            gpui::VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds("right-panel-tab-History")
+                .is_none(),
+            "closed, the panel's tabs go with it"
+        );
+        // The visit arrows stay at the open sidebar's edge, not in the strip.
+        let forward = gpui::VisualTestContext::from_window(window.into(), cx)
+            .debug_bounds("visit-forward")
+            .unwrap();
+        assert!(forward.right() <= sidebar.right());
+        assert!(forward.right() > sidebar.right() - px(16.));
+        // The sidebar toggle holds still as the sidebar closes and reopens.
+        let toggle = |cx: &mut TestAppContext| {
+            gpui::VisualTestContext::from_window(window.into(), cx)
+                .debug_bounds("toggle-sidebar")
+                .unwrap()
+        };
+        let open = toggle(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        for visible in [false, true] {
+            window
+                .update(cx, |shell, w, cx| {
+                    shell.toggle_sidebar(w, cx);
+                    assert_eq!(shell.workspace.sidebar_visible, visible);
+                })
+                .unwrap();
+            let (_, main, _) = frames(cx);
+            assert_eq!(main.left() == px(0.), !visible);
+            assert_eq!(toggle(cx), open);
+        }
+        cx.update(|cx| cx.set_reduce_motion(false));
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(shell.workspace.new_layout_boxy);
+                let saved = serde_json::to_string(&shell.workspace).unwrap();
+                assert!(Workspace::restore(Some(&saved), &[], "/work/gespan").new_layout_boxy);
+                shell.workspace.new_layout_boxy = !shell.workspace.new_layout_boxy;
+                shell.layout_changed(cx);
+                assert!(!shell.workspace.new_layout_boxy);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn toggling_the_sidebar_after_its_cached_frames_does_not_replay_stale_paint(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, a, b) = window(cx);
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+        // The sidebar's search records its paint behind a long tab strip.
+        window
+            .update(cx, |shell, _, cx| {
+                for _ in 0..30 {
+                    shell.workspace.tabs.extend([a, b]);
+                }
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        draw(cx);
+        // The strip shrinks while the sidebar replays its cached frame.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.workspace.tabs.truncate(2);
+                shell.tabs_frame.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            })
+            .unwrap();
+        draw(cx);
+        // Sliding paints the sidebar uncached; its search must not replay
+        // the indices it recorded two frames ago.
+        window
+            .update(cx, |shell, w, cx| shell.toggle_sidebar(w, cx))
+            .unwrap();
+        draw(cx);
+        draw(cx);
+    }
+    #[gpui::test]
+    #[expect(clippy::too_many_lines, reason = "older than the limit")]
+    fn main_pane_covers_a_fixed_sidebar_with_a_clipped_fade(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let (window, _, active) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&active].update(cx, |session, _| {
+                    session.summary.has_messages = true;
+                });
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.simulate_next_frame(cx);
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let row = window
+            .update(cx, |shell, w, _| {
+                w.painted_quads()
+                    .into_iter()
+                    .find(|q| {
+                        q.background == content(0.11).into()
+                            && q.bounds.size.height.0 == 28. * w.scale_factor()
+                            && q.bounds.size.width.0
+                                > shell.workspace.sidebar_width / 2. * w.scale_factor()
+                            && q.bounds.right().0 < shell.workspace.sidebar_width * w.scale_factor()
+                    })
+                    .expect("selected session has a painted background")
+                    .bounds
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let toggle = visual.debug_bounds("toggle-sidebar").unwrap();
+        for visible in [false, true] {
+            window
+                .update(visual, |shell, w, cx| {
+                    shell.toggle_sidebar(w, cx);
+                    assert_eq!(shell.workspace.sidebar_visible, visible);
+                })
+                .unwrap();
+            let mut previous = if visible { 0. } else { 1. };
+            for ms in [30, 65, 110, 170] {
+                window
+                    .update(visual, |shell, _, cx| {
+                        shell
+                            .sidebar_slide
+                            .as_ref()
+                            .unwrap()
+                            .freeze_elapsed(Duration::from_millis(ms));
+                        cx.notify();
+                    })
+                    .unwrap();
+                visual
+                    .update_window(window.into(), |_, w, cx| {
+                        w.simulate_next_frame(cx);
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                let clip = visual.debug_bounds("sidebar-frame").unwrap();
+                let content = visual.debug_bounds("sidebar-content").unwrap();
+                let main = visual.debug_bounds("main-pane-frame").unwrap();
+                let visual_list = visual.debug_bounds("sidebar-sessions").unwrap();
+                assert_eq!(
+                    visual.debug_bounds("toggle-sidebar").unwrap().origin,
+                    toggle.origin
+                );
+                assert_eq!(content.left(), px(0.));
+                assert!((clip.right() - main.left()).abs() < px(1.));
+                window
+                    .update(visual, |shell, w, _| {
+                        let fraction = shell.sidebar_fraction;
+                        assert!(if visible {
+                            fraction > previous
+                        } else {
+                            fraction < previous
+                        });
+                        previous = fraction;
+                        assert_eq!(content.size.width, px(shell.workspace.sidebar_width));
+                        let quad = w.painted_quads().into_iter().find(|q| q.bounds == row);
+                        if clip.right().as_f32() * w.scale_factor() <= row.left().0 {
+                            assert!(quad.is_none(), "fully covered rows are culled");
+                            return;
+                        }
+                        let quad = quad.expect("exposed sidebar row paints at its full size");
+                        let alpha = quad.background.as_solid().unwrap().a;
+                        assert!(
+                            (alpha - 0.11 * fraction).abs() < 0.0001,
+                            "painted alpha {alpha} follows {fraction}"
+                        );
+                        // Clipped where the main pane covers it, or at the
+                        // project card's list edge when that comes first.
+                        let list = visual_list.right().as_f32().min(main.left().as_f32());
+                        assert!(
+                            (quad.content_mask.bounds.right().0 - list * w.scale_factor()).abs()
+                                < w.scale_factor(),
+                            "{:?} vs {list}",
+                            quad.content_mask.bounds
+                        );
+                    })
+                    .unwrap();
+            }
+            window
+                .update(visual, |shell, _, cx| {
+                    shell
+                        .sidebar_slide
+                        .as_ref()
+                        .unwrap()
+                        .elapsed(Duration::from_secs(1));
+                    cx.notify();
+                })
+                .unwrap();
+            visual
+                .update_window(window.into(), |_, w, cx| {
+                    w.simulate_next_frame(cx);
+                    w.draw(cx).clear(cx);
+                })
+                .unwrap();
+            window
+                .update(visual, |shell, _, _| {
+                    assert!(shell.sidebar_slide.is_none());
+                    assert_eq!(shell.sidebar_fraction, if visible { 1. } else { 0. });
+                })
+                .unwrap();
+        }
+        // Reopening the sidebar reverses its closing motion without jumping its edge.
+        window
+            .update(visual, |shell, w, cx| {
+                shell.toggle_sidebar(w, cx);
+                shell
+                    .sidebar_slide
+                    .as_ref()
+                    .unwrap()
+                    .elapsed(Duration::from_millis(65));
+                let before = shell
+                    .sidebar_slide
+                    .as_ref()
+                    .unwrap()
+                    .at(std::time::Instant::now())
+                    .0;
+                shell.toggle_sidebar(w, cx);
+                assert!(shell.workspace.sidebar_visible);
+                let after = shell
+                    .sidebar_slide
+                    .as_ref()
+                    .unwrap()
+                    .at(std::time::Instant::now())
+                    .0;
+                assert!((after - before).abs() < 0.01);
+            })
+            .unwrap();
+        visual.update(|_, cx| cx.set_reduce_motion(true));
+        visual
+            .update_window(window.into(), |_, w, cx| {
+                w.simulate_next_frame(cx);
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+        window
+            .update(visual, |shell, _, _| {
+                assert!(shell.sidebar_slide.is_none());
+                assert_eq!(shell.sidebar_fraction, 1.);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn switching_session_in_current_tab_keeps_its_slot_and_selection_settled(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, first, current) = same_project_window(cx);
+        cx.update(|cx| {
+            cx.set_reduce_motion(false);
+            input::bind(cx);
+            bind_keys(cx);
+        });
+        let next = window
+            .update(cx, |shell, w, cx| {
+                let mut summary = locked(&shell.store)
+                    .unwrap()
+                    .create("codex", &shell.workspace.project)
+                    .unwrap();
+                summary.has_messages = true;
+                summary.updated_at = 3;
+                let next = summary.id;
+                shell.add(summary, cx);
+                for (id, updated_at) in [(first, 1), (current, 2)] {
+                    shell.sessions[&id].update(cx, |session, _| {
+                        session.summary.has_messages = true;
+                        session.summary.updated_at = updated_at;
+                    });
+                }
+                shell.open(current, w, cx);
+                next
+            })
+            .unwrap();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        for (step, expected) in [(-1, next), (1, current), (-1, next), (1, current)] {
+            window
+                .update(visual, |shell, w, cx| {
+                    shell.workspace.preferences.tab_animations = true;
+                    shell.step_session(step, true, w, cx);
+                    assert_eq!(shell.workspace.active, Some(expected));
+                    let tabs = shell.visible_tabs(cx);
+                    assert_eq!(
+                        tabs,
+                        [TitleTab::Session(first), TitleTab::Session(expected)]
+                    );
+                })
+                .unwrap();
+            visual.run_until_parked();
+        }
+        // Also exercise the actual shortcuts from the focused composer.
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        for (key, expected) in [("up", next), ("down", current)] {
+            visual.simulate_keystrokes(&format!("{modifier}-{key}"));
+            visual.run_until_parked();
+            window
+                .update(visual, |shell, _, _| {
+                    assert_eq!(shell.workspace.active, Some(expected));
+                    assert_eq!(shell.workspace.tabs.len(), 2);
+                })
+                .unwrap();
+        }
+    }
+
+    #[gpui::test]
+    fn tab_project_and_session_keys_follow_gespan(cx: &mut TestAppContext) {
+        let (window, a, b) = same_project_window(cx);
+        cx.update(|cx| {
+            input::bind(cx);
+            bind_keys(cx);
+        });
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let active = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, _| shell.workspace.active)
+                .unwrap()
+        };
+        let keys = |keys: String, cx: &mut TestAppContext| {
+            cx.simulate_keystrokes(window.into(), &keys);
+            cx.run_until_parked();
+        };
+        window
+            .update(cx, |shell, w, cx| shell.focus_active(w, cx))
+            .unwrap();
+        // Tabs are [a, b]: slots, the last slot, and wrapping next/previous.
+        keys(format!("{m}-1"), cx);
+        assert_eq!(active(cx), Some(a));
+        keys(format!("{m}-9"), cx);
+        assert_eq!(active(cx), Some(b));
+        keys(format!("{m}-}}"), cx);
+        assert_eq!(active(cx), Some(a));
+        keys(format!("{m}-shift-["), cx);
+        assert_eq!(active(cx), Some(b));
+        keys("ctrl-tab".into(), cx);
+        assert_eq!(active(cx), Some(a));
+
+        // An empty composer hands Cmd+Shift+Right to project navigation...
+        let project = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |shell, _, _| shell.workspace.project.clone())
+                .unwrap()
+        };
+        let before = project(cx);
+        keys(format!("{m}-shift-right"), cx);
+        let after = project(cx);
+        assert_ne!(after, before);
+        // ...but with a draft it selects text, as in any field.
+        window
+            .update(cx, |shell, w, cx| {
+                let id = shell.workspace.active.unwrap();
+                let input = shell.sessions[&id].read(cx).input.clone();
+                w.focus(&input.focus_handle(cx), cx);
+                input.update(cx, |i, cx| i.replace_text_in_range(None, "draft", w, cx));
+            })
+            .unwrap();
+        keys(format!("{m}-shift-right"), cx);
+        assert_eq!(project(cx), after);
+
+        // Close the other tabs, keeping the active one.
+        keys(format!("{m}-alt-t"), cx);
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(
+                    shell.visible_tabs(cx),
+                    [TitleTab::Session(shell.workspace.active_tab().unwrap())]
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn session_menu_copies_ids_through_its_submenu(cx: &mut TestAppContext) {
+        let (window, a, _) = window(cx);
+        cx.update(crate::popover::bind);
+        window
+            .update(cx, |shell, w, cx| {
+                let anchor = Anchor::Point(gpui::point(px(40.), px(120.)));
+                shell.open_menu(MenuTarget::Session(a), anchor, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        // Pin → Rename → Copy session ID, open it, then skip the harness ID
+        // (this session has none) for the Gespan one.
+        cx.simulate_keystrokes(window.into(), "down down right down enter");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.menu.is_none()))
+            .unwrap();
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        // The Gespan id is the one the store keeps, not the window's handle.
+        let saved = window
+            .update(cx, |shell, _, _| {
+                locked(&shell.store)
+                    .unwrap()
+                    .persisted_session_id(a)
+                    .unwrap()
+            })
+            .unwrap();
+        assert_eq!(copied, Some(saved));
+    }
+    #[gpui::test]
+    fn a_folder_renamed_while_running_moves_every_chat_in_the_project(cx: &mut TestAppContext) {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let first = store.create("claude", "/work/gespan").unwrap().id;
+        let second = store.create("claude", "/work/gespan").unwrap().id;
+        let other = store.create("claude", "/work/other").unwrap().id;
+        let summaries = store.sessions().unwrap();
+        let mut state = Workspace::default();
+        state.add_project("/work/gespan");
+        state.add_project("/work/other");
+        state.project = "/work/gespan".into();
+        state.open(second);
+        state.open(other);
+        state.open(first);
+        let saved = serde_json::to_string(&state).unwrap();
+        let database = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Shell::new(database, summaries, "/work/gespan".into(), Some(saved), cx))
+            })
+            .unwrap()
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&first].update(cx, |_, cx| {
+                    cx.emit(gespan_core::project_location::Moved {
+                        from: "/work/gespan".into(),
+                        to: "/work/renamed".into(),
+                    })
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.workspace.project, "/work/renamed");
+                assert_eq!(shell.workspace.projects, ["/work/renamed", "/work/other"]);
+                assert_eq!(shell.sessions[&first].read(cx).summary.cwd, "/work/renamed");
+                // Chats that are not open yet read their folder from here.
+                assert_eq!(shell.session_summaries[&first].cwd, "/work/renamed");
+                assert_eq!(shell.session_summaries[&second].cwd, "/work/renamed");
+                assert_eq!(shell.session_summaries[&other].cwd, "/work/other");
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn a_renamed_project_folder_opens_with_its_sessions(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let (old, new) = (
+            dir.path().join("gespan"),
+            dir.path().join("gespan-personal"),
+        );
+        std::fs::create_dir(&old).unwrap();
+        let store = Store::open_gespan(&dir.path().join("gespan.db")).unwrap();
+        let id = store.create("codex", &text(&old)).unwrap().id;
+        let mut state = Workspace::default();
+        state.add_project(&text(&old));
+        state.project = text(&old);
+        state.open(id);
+        let saved = serde_json::to_string(&state).unwrap();
+        // The first launch remembers the folder; it is renamed before the next.
+        let saved = crate::workspace::follow_moved_projects(&store, Some(saved));
+        std::fs::rename(&old, &new).unwrap();
+        let saved = crate::workspace::follow_moved_projects(&store, saved);
+        assert_eq!(store.ui_state().unwrap(), saved);
+        let summaries = store.sessions().unwrap();
+        let database = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Shell::new(database, summaries, text(&new), saved, cx))
+            })
+            .unwrap()
+        });
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.project, text(&new));
+                assert_eq!(shell.workspace.projects, vec![text(&new)]);
+                assert_eq!(shell.workspace.active, Some(id));
+                assert_eq!(shell.session_summaries[&id].cwd, text(&new));
+                assert_eq!(
+                    crate::workspace::project_name(&shell.workspace.project),
+                    "gespan-personal"
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn desktop_database_sessions_load_and_copy_their_original_ids(cx: &mut TestAppContext) {
+        let mut store = Store::open_gespan(std::path::Path::new(":memory:")).unwrap();
+        let summary = store.create("codex", "/work/gespan").unwrap();
+        let id = summary.id;
+        let original = store.persisted_session_id(id).unwrap();
+        store
+            .write_rows(
+                id,
+                0,
+                &[gespan_core::transcript::Row {
+                    role: "user".into(),
+                    text: "Existing desktop history".into(),
+                    first: true,
+                    sent_at: Some(123),
+                }],
+            )
+            .unwrap();
+        let summaries = store.sessions().unwrap();
+        let mut state = Workspace::default();
+        state.open(id);
+        let saved = serde_json::to_string(&state).unwrap();
+        let database = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| Shell::new(database, summaries, "/work/gespan".into(), Some(saved), cx))
+            })
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        cx.update(crate::popover::bind);
+        window
+            .update(cx, |shell, w, cx| {
+                assert_eq!(shell.workspace.active, Some(id));
+                let transcript = shell.sessions[&id].read(cx).transcript.read(cx);
+                assert_eq!(transcript.source_rows()[0].text, "Existing desktop history");
+                shell.open_menu(
+                    MenuTarget::Session(id),
+                    Anchor::Point(gpui::point(px(40.), px(120.))),
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.simulate_keystrokes(window.into(), "down down right down enter");
+        cx.run_until_parked();
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied, Some(original));
+    }
+    #[gpui::test]
+    fn sidebar_hover_updates_labels_without_rebuilding_the_chat(cx: &mut TestAppContext) {
+        let (window, _, active) = window(cx);
+        let root = window.root(cx).unwrap();
+        let transcript =
+            root.read_with(cx, |s, cx| s.sessions[&active].read(cx).transcript.clone());
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let inbox = visual
+            .debug_bounds("sidebar-navigation-Pull requests")
+            .unwrap();
+        let notes = visual.debug_bounds("sidebar-navigation-Notes").unwrap();
+        let before = transcript.read_with(visual, |t, _| t.render_passes);
+        // Hovering the rail's page icons repaints the rail only.
+        visual.simulate_mouse_move(inbox.center(), None, Default::default());
+        visual.run_until_parked();
+        visual.simulate_mouse_move(notes.center(), None, Default::default());
+        visual.run_until_parked();
+        assert_eq!(transcript.read_with(visual, |t, _| t.render_passes), before);
+        drop(root);
+    }
+    #[gpui::test]
+    fn many_blank_tabs_close_down_to_one_without_creating_sidebar_conversations(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                for _ in 0..18 {
+                    let summary = locked(&shell.store)
+                        .unwrap()
+                        .create("codex", "/work/gespan")
+                        .unwrap();
+                    let id = summary.id;
+                    assert!(!summary.has_messages);
+                    shell.add(summary, cx);
+                    shell.workspace.open(id);
+                }
+                shell.invalidate_chrome(cx);
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                let id = shell.workspace.active.unwrap();
+                let anchor = Anchor::Point(gpui::point(px(400.), px(30.)));
+                shell.open_menu(MenuTarget::Tab(id), anchor, w, cx);
+                // Closing every tab preserves one fresh blank tab, as in Gespan.
+                for id in shell.workspace.tabs.clone() {
+                    shell.close(id, w, cx);
+                }
+                assert_eq!(shell.workspace.tabs.len(), 1);
+                assert!(!shell.tab_can_close(shell.workspace.tabs[0], cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    fn same_project_window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |s, _| s.summary.cwd = "/work/gespan".into());
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        (window, a, b)
+    }
+    #[gpui::test]
+    fn selected_file_reference_preserves_the_live_draft_and_requests_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, _, active) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&active].update(cx, |chat, cx| {
+                    chat.input.update(cx, |input, cx| {
+                        input.set_text("Existing draft\n".into(), cx)
+                    });
+                });
+                shell.add_to_chat(active, "@src/main.rs (lines 2-4)", cx);
+                let chat = shell.sessions[&active].read(cx);
+                assert_eq!(
+                    chat.input.read(cx).content,
+                    "Existing draft\n\n@src/main.rs (lines 2-4)\n\n"
+                );
+                assert_eq!(shell.pending_composer_focus, Some(active));
+            })
+            .unwrap();
+    }
+    pub(super) fn window(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
+        window_at(cx, std::path::Path::new(":memory:"))
+    }
+    /// [`window`] on a store saved at `path`.
+    pub(super) fn window_at(
+        cx: &mut TestAppContext,
+        path: &std::path::Path,
+    ) -> (WindowHandle<Shell>, i64, i64) {
+        let mut store = Store::open(path).unwrap();
+        let mut a = store.create("codex", "/work/another-project").unwrap();
+        let mut b = store.create("claude", "/work/gespan").unwrap();
+        // The sidebar sorts by (updated_at, id), newest first. Both are made
+        // within one millisecond and ids are random, so `b` is made the newer
+        // one outright, as it was when ids grew.
+        b.updated_at = b.updated_at.max(a.updated_at + 1);
+        store
+            .write_rows(
+                a.id,
+                0,
+                &[gespan_core::transcript::Row {
+                    role: "assistant".into(),
+                    text: "History loaded when the adjacent tab becomes active".into(),
+                    first: true,
+                    sent_at: None,
+                }],
+            )
+            .unwrap();
+        a.has_messages = true;
+        let ids = (a.id, b.id);
+        // Layout tests start from the rounded frame and opt into boxy.
+        let mut state = Workspace {
+            new_layout_boxy: false,
+            ..Default::default()
+        };
+        state.add_project("/work/another-project");
+        state.add_project("/work/gespan");
+        state.open(a.id);
+        state.open(b.id);
+        let saved = serde_json::to_string(&state).unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut shell =
+                        Shell::new(store, vec![b, a], "/work/gespan".into(), Some(saved), cx);
+                    // This shared fixture intentionally exposes both entities to
+                    // interaction tests; production restoration stays lazy.
+                    shell.ensure_session(ids.0, cx);
+                    shell
+                })
+            })
+            .unwrap()
+        });
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        (window, ids.0, ids.1)
+    }
+    #[gpui::test]
+    fn workspace_style_shortcut_flips_rounded_and_boxy(cx: &mut TestAppContext) {
+        let (window, _, _) = window(cx);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.workspace.new_layout_boxy = false;
+                shell.toggle_workspace_style(cx);
+                assert!(shell.workspace.new_layout_boxy);
+                shell.toggle_workspace_style(cx);
+                assert!(!shell.workspace.new_layout_boxy);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn slash_menu_stays_below_the_page_head_with_centered_and_docked_input(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, _, id) = window(cx);
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for boxy in [false, true] {
+            for height in [700., 500.] {
+                visual.simulate_resize(gpui::size(px(1200.), px(height)));
+                for has_messages in [false, true] {
+                    window
+                        .update(visual, |shell, window, cx| {
+                            shell.workspace.new_layout_boxy = boxy;
+                            shell.layout_changed(cx);
+                            shell.open(id, window, cx);
+                            shell.sessions[&id].update(cx, |view, cx| {
+                                view.summary.has_messages = has_messages;
+                                window.focus(&view.input.focus_handle(cx), cx);
+                                view.input
+                                    .update(cx, |input, cx| input.set_text("/".into(), cx));
+                                cx.notify();
+                            });
+                        })
+                        .unwrap();
+                    visual.run_until_parked();
+                    visual.refresh().unwrap();
+                    let head = visual.debug_bounds("page-head").unwrap();
+                    let menu = visual.debug_bounds("composer-completion-list").unwrap();
+                    let composer = visual.debug_bounds("composer-box").unwrap();
+                    assert!(
+                        menu.top() >= head.bottom(),
+                        "slash menu must leave the page head visible"
+                    );
+                    assert!(menu.bottom() <= composer.top() - px(6.));
+                    assert!((menu.left() - composer.left()).abs() <= px(2.));
+                    assert!((menu.right() - composer.right()).abs() <= px(2.));
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn pane_surfaces_follow_the_edge_at_a_constant_width(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let (window, _, id) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(id, w, cx);
+                shell.toggle_right_panel(w, cx);
+            })
+            .unwrap();
+        for ms in [30, 65, 110, 170] {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .right_slide
+                        .as_ref()
+                        .unwrap()
+                        .freeze_elapsed(Duration::from_millis(ms));
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            let clip = visual.debug_bounds("right-panel-frame").unwrap();
+            let content = visual.debug_bounds("right-panel-content").unwrap();
+            assert!((content.left() - clip.left()).abs() < px(2.));
+            let full = window
+                .update(visual, |shell, _, _| shell.workspace.right_panel_width)
+                .unwrap();
+            assert!((content.size.width - px(full - 1.)).abs() < px(1.));
+            assert!(content.size.width > clip.size.width);
+        }
+        window
+            .update(cx, |shell, w, cx| {
+                shell
+                    .right_slide
+                    .as_ref()
+                    .unwrap()
+                    .elapsed(Duration::from_secs(1));
+                shell.open_review(
+                    crate::review::ReviewTab::Changes {
+                        cwd: "/work/gespan".into(),
+                        path: None,
+                        staged: None,
+                    },
+                    w,
+                    cx,
+                );
+                shell
+                    .review_slide
+                    .as_ref()
+                    .unwrap()
+                    .1
+                    .freeze_elapsed(Duration::ZERO);
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let mut settled_width = None;
+        for ms in [30, 65, 110, 170] {
+            window
+                .update(cx, |shell, _, cx| {
+                    shell
+                        .review_slide
+                        .as_ref()
+                        .unwrap()
+                        .1
+                        .freeze_elapsed(Duration::from_millis(ms));
+                    cx.notify();
+                })
+                .unwrap();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+            let clip = visual.debug_bounds("review-frame").unwrap();
+            let content = visual.debug_bounds("review-content").unwrap();
+            assert!((content.left() - clip.left()).abs() < px(2.));
+            let expected = *settled_width.get_or_insert(content.size.width);
+            assert!((content.size.width - expected).abs() < px(1.));
+            assert!(content.size.width > clip.size.width);
+        }
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.right_slide.is_none());
+                assert!(shell.review_slide.is_none());
+            })
+            .unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    #[ignore = "Manual CoreText CPU frame-cost measurement; opens no native window"]
+    fn pane_motion_frame_cost_with_long_history(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+        let cx = &mut TestAppContext::build_with_text_system(
+            cx.dispatcher.clone(),
+            Some("pane_motion_frame_cost"),
+            Arc::new(gpui_apple::AppleTextSystem::new()),
+        );
+        let (window, _, id) = window(cx);
+        let transcript = window.update(cx, |shell, w, cx| {
+            shell.open(id, w, cx);
+            let session = shell.sessions[&id].clone();
+            session.update(cx, |session, cx| {
+                session.summary.has_messages = true;
+                let mut history = gespan_core::transcript::Transcript::default();
+                for _ in 0..10_000 {
+                    history.begin("assistant");
+                    history.append("A conversation with enough text to wrap while its pane changes width.\nA second line of native text.");
+                }
+                session.transcript.update(cx, |view, cx| view.patch(0, history.rows, cx));
+                cx.notify();
+                session.transcript.clone()
+            })
+        }).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let mut frames = Vec::new();
+        for opening in [true, false] {
+            window
+                .update(cx, |shell, w, cx| shell.toggle_right_panel(w, cx))
+                .unwrap();
+            for frame in 1..=40 {
+                let root = window.root(cx).unwrap();
+                let before = root.read_with(cx, |shell, _| shell.render_passes);
+                let start = Instant::now();
+                window
+                    .update(cx, |shell, _, cx| {
+                        if let Some(slide) = &shell.right_slide {
+                            slide.elapsed(Duration::from_secs_f32(frame as f32 / 120.));
+                        }
+                        cx.notify();
+                    })
+                    .unwrap();
+                if root.read_with(cx, |shell, _| shell.render_passes) == before {
+                    cx.update_window(window.into(), |_, window, cx| {
+                        window.simulate_next_frame(cx);
+                        window.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                }
+                assert_eq!(
+                    root.read_with(cx, |shell, _| shell.render_passes),
+                    before + 1,
+                    "measure one rendered frame per sample"
+                );
+                frames.push(start.elapsed().as_secs_f64() * 1000.);
+                let rendered = transcript.read_with(cx, |view, _| view.rendered);
+                assert!(
+                    rendered > 0 && rendered < 100,
+                    "expected visible history work, got {rendered}"
+                );
+            }
+            window
+                .update(cx, |shell, _, _| {
+                    assert_eq!(shell.workspace.right_panel_open, opening)
+                })
+                .unwrap();
+        }
+        frames.sort_by(f64::total_cmp);
+        eprintln!(
+            "CoreText, 10,000 messages, {} simulated 120Hz frames: CPU p50={:.2}ms p95={:.2}ms max={:.2}ms (excludes presentation/GPU)",
+            frames.len(),
+            frames[frames.len() / 2],
+            frames[frames.len() * 95 / 100],
+            frames.last().unwrap()
+        );
+    }
+
+    #[gpui::test]
+    fn explorer_files_share_the_review_pane_and_dirty_close_can_cancel_or_save(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        use gpui::EntityInputHandler;
+        let path = std::env::temp_dir().join(format!("gespan-file-pane-{}.rs", std::process::id()));
+        std::fs::write(&path, "fn main() {}\n").unwrap();
+        let (window, _, id) = window(cx);
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(id, w, cx);
+                shell.open_review(
+                    crate::review::ReviewTab::File {
+                        cwd: "/tmp".into(),
+                        path: path.to_string_lossy().into_owned(),
+                    },
+                    w,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                let pane = shell.reviews[&id].clone();
+                pane.update(cx, |pane, cx| {
+                    pane.navigate_file(1, 4, cx);
+                    let editor = pane.active_editor().unwrap();
+                    let input = editor.read(cx).input.clone();
+                    input.update(cx, |i, cx| i.replace_text_in_range(None, " edited", w, cx));
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(shell.unsaved_files(cx));
+                shell.reviews[&id].update(cx, |pane, cx| pane.close_active(cx));
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert_eq!(shell.reviews[&id].read(cx).state.tabs.len(), 1);
+                assert!(shell.unsaved_files(cx));
+                shell.reviews[&id].update(cx, |pane, cx| pane.close_active(cx));
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.simulate_prompt_answer("Save");
+        cx.run_until_parked();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(" edited"));
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(!shell.reviews.contains_key(&id));
+                assert!(!shell.unsaved_files(cx));
+            })
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[gpui::test]
+    fn panes_split_resize_and_take_drops_from_panes_and_the_sidebar(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, point};
+        let (window, a, b) = window(cx);
+        cx.update(|cx| {
+            bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        window
+            .update(cx, |shell, w, cx| {
+                shell.sessions[&b].update(cx, |chat, _| chat.summary.has_messages = true);
+                shell.open(b, w, cx);
+                shell.focus_active(w, cx);
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
+        let new = window
+            .update(cx, |shell, _, _| {
+                let new = shell.workspace.active.unwrap();
+                assert_eq!(shell.workspace.tabs, [a, b]);
+                assert_eq!(shell.workspace.layout(b).leaf_ids(), [b, new]);
+                new
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, _, cx| {
+                // The new pane has focus and heads the tab.
+                assert_eq!(shell.workspace.tab_focus(b), new);
+                assert_eq!(shell.tab_headline(b, cx), "New session");
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        let left = cx
+            .debug_bounds(Box::leak(format!("pane-{b}").into_boxed_str()))
+            .unwrap();
+        let right = cx
+            .debug_bounds(Box::leak(format!("pane-{new}").into_boxed_str()))
+            .unwrap();
+        assert!((left.right() - right.left()).abs() < px(1.));
+        assert!((left.size.width - right.size.width).abs() < px(2.));
+
+        // The sash between them drags the split.
+        let sash = point(left.right(), left.center().y);
+        cx.simulate_mouse_down(sash, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            sash - point(px(100.), px(0.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            sash - point(px(100.), px(0.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                let leaves = shell.workspace.layout(b).leaves();
+                assert!(leaves[0].rect.w < 0.45, "{leaves:?}");
+            })
+            .unwrap();
+
+        // A sidebar session dropped on a pane's lower half stacks under it,
+        // and the tab that held it closes.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&a].update(cx, |s, _| {
+                    s.summary.cwd = "/work/gespan".into();
+                    s.summary.has_messages = true;
+                });
+                shell.invalidate_chrome(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let row = cx
+            .debug_bounds(Box::leak(format!("sidebar-session-{a}").into_boxed_str()))
+            .unwrap()
+            .center();
+        let below = point(right.center().x, right.bottom() - px(20.));
+        cx.simulate_mouse_down(row, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(
+            row + point(px(20.), px(0.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(below, MouseButton::Left, Modifiers::default());
+        window
+            .update(cx, |shell, _, _| {
+                let drag = shell.pane_drag.as_ref().unwrap();
+                assert_eq!(drag.over, Some((new, Edge::Bottom)));
+            })
+            .unwrap();
+        cx.simulate_mouse_up(below, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.tabs, [b]);
+                assert_eq!(shell.workspace.layout(b).leaf_ids(), [b, new, a]);
+                assert_eq!(shell.workspace.active, Some(a));
+                assert!(shell.pane_drag.is_none());
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+
+        // ⌘W closes the focused pane only; the pane it was split from,
+        // `new` above it, takes focus.
+        cx.simulate_keystrokes("secondary-w");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.tabs, [b]);
+                assert_eq!(shell.workspace.layout(b).leaf_ids(), [b, new]);
+                assert_eq!(shell.workspace.active, Some(new));
+                assert_eq!(shell.workspace.tab_focus(b), new);
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn a_split_pane_slides_in_from_its_edge_then_settles(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        cx.update(bind_keys);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(b, w, cx);
+                shell.focus_active(w, cx);
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-d");
+        window
+            .update(cx, |shell, _, _| {
+                shell
+                    .pane_motion
+                    .as_ref()
+                    .unwrap()
+                    .slide
+                    .freeze_elapsed(std::time::Duration::from_millis(16));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        let new = window
+            .update(cx, |shell, _, _| {
+                let new = shell.workspace.active.unwrap();
+                let motion = shell.pane_motion.as_ref().expect("the split animates");
+                assert_eq!(motion.entering.get(&new), Some(&Edge::Right));
+                assert_eq!(motion.from[&b].w, 1.);
+                new
+            })
+            .unwrap();
+        let entering = cx
+            .debug_bounds(Box::leak(format!("pane-{new}").into_boxed_str()))
+            .unwrap();
+        let pane = cx
+            .debug_bounds(Box::leak(format!("pane-{b}").into_boxed_str()))
+            .unwrap();
+        // Mid-slide: the chat still holds most of the width.
+        assert!(
+            entering.size.width < pane.size.width,
+            "{entering:?} {pane:?}"
+        );
+        window
+            .update(cx, |shell, _, cx| {
+                shell
+                    .pane_motion
+                    .as_ref()
+                    .unwrap()
+                    .slide
+                    .elapsed(std::time::Duration::from_secs(1));
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.pane_motion.is_none()))
+            .unwrap();
+        let entering = cx
+            .debug_bounds(Box::leak(format!("pane-{new}").into_boxed_str()))
+            .unwrap();
+        let pane = cx
+            .debug_bounds(Box::leak(format!("pane-{b}").into_boxed_str()))
+            .unwrap();
+        assert!((entering.size.width - pane.size.width).abs() < px(2.));
+    }
+    #[gpui::test]
+    fn a_closed_pane_slides_out_to_its_edge_while_its_neighbour_grows(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        cx.update(|cx| {
+            bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(b, w, cx);
+                shell.focus_active(w, cx);
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        let new = window
+            .update(cx, |shell, w, cx| {
+                let new = shell.workspace.active.unwrap();
+                shell.close_pane(new, w, cx);
+                let motion = shell.pane_motion.as_ref().expect("closing animates");
+                assert_eq!(motion.header, Some(false));
+                assert_eq!(motion.leaving.len(), 1);
+                assert_eq!(
+                    (motion.leaving[0].0.id, motion.leaving[0].1),
+                    (new, Edge::Right)
+                );
+                assert_eq!(shell.workspace.layout(b).leaf_ids(), [b]);
+                new
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        assert!(
+            cx.debug_bounds(Box::leak(format!("split-header-{new}").into_boxed_str()))
+                .is_some(),
+            "still painted while it slides out"
+        );
+        window
+            .update(cx, |shell, _, _| {
+                // Midway it has slid half its width toward the right edge,
+                // and the lone pane has grown over the same distance.
+                let motion = shell.pane_motion.as_ref().unwrap();
+                let (leaf, _, to) = motion.leaving[0];
+                let mid = leaf.rect.lerp(to, 0.5);
+                let grown = motion.from[&b].lerp(Rect::FULL, 0.5);
+                assert!((mid.x - (grown.x + grown.w)).abs() < 1e-5);
+                assert!((mid.w - 0.25).abs() < 1e-5);
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, _, cx| {
+                let motion = shell.pane_motion.as_ref().unwrap();
+                motion.slide.elapsed(std::time::Duration::from_secs(1));
+                cx.notify();
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.pane_motion.is_none()))
+            .unwrap();
+        assert!(
+            cx.debug_bounds(Box::leak(format!("pane-{new}").into_boxed_str()))
+                .is_none()
+        );
+    }
+    #[gpui::test]
+    fn closing_session_header_stays_hidden_on_the_settling_frame(cx: &mut TestAppContext) {
+        assert_closed_header_stays_hidden(cx, false);
+    }
+
+    #[gpui::test]
+    fn closing_file_header_stays_hidden_on_the_settling_frame(cx: &mut TestAppContext) {
+        assert_closed_header_stays_hidden(cx, true);
+    }
+
+    fn assert_closed_header_stays_hidden(cx: &mut TestAppContext, file: bool) {
+        use std::time::Duration;
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, session, other) = same_project_window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(session, w, cx);
+                if file {
+                    shell.open_review(
+                        crate::review::ReviewTab::File {
+                            cwd: "/work/gespan".into(),
+                            path: "/tmp/header-close.rs".into(),
+                        },
+                        w,
+                        cx,
+                    );
+                } else {
+                    shell.workspace.place(other, session, Edge::Right);
+                    shell.open(session, w, cx);
+                }
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        let header = Box::leak(format!("split-header-{session}").into_boxed_str());
+        assert!(visual.debug_bounds(header).is_some());
+        visual.update(|_, cx| cx.set_reduce_motion(false));
+        window
+            .update(visual, |shell, w, cx| {
+                if file {
+                    shell.close_review(session, cx);
+                } else {
+                    shell.close_pane(other, w, cx);
+                }
+            })
+            .unwrap();
+
+        // Inspect the exact frame that consumes the finished animation. A
+        // later refresh would hide a one-frame return of the full header.
+        visual
+            .update_window(window.into(), |_, w, cx| {
+                let root = w.root::<Shell>().flatten().unwrap();
+                root.update(cx, |shell, _| {
+                    if file {
+                        shell
+                            .review_slide
+                            .as_ref()
+                            .unwrap()
+                            .1
+                            .elapsed(Duration::from_secs(1));
+                    } else {
+                        shell
+                            .pane_motion
+                            .as_ref()
+                            .unwrap()
+                            .slide
+                            .elapsed(Duration::from_secs(1));
+                    }
+                });
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+        assert!(
+            visual.debug_bounds(header).is_none(),
+            "the settled frame must already omit the disappearing header"
+        );
+        let transcript = window
+            .update(visual, |shell, _, cx| {
+                shell.sessions[&session].read(cx).transcript.clone()
+            })
+            .unwrap();
+        let settled = transcript.read_with(visual, |t, _| t.list.viewport_bounds());
+        visual
+            .update_window(window.into(), |_, w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+        assert!(visual.debug_bounds(header).is_none());
+        assert_eq!(
+            transcript.read_with(visual, |t, _| t.list.viewport_bounds()),
+            settled,
+            "the transcript must not jump after the closing animation settles"
+        );
+    }
+
+    #[gpui::test]
+    fn a_crowding_pane_collapses_the_sidebar_and_its_room_brings_it_back(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        cx.update(|cx| {
+            bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.simulate_window_resize(window.into(), gpui::size(px(1000.), px(800.)));
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(b, w, cx);
+                shell.focus_active(w, cx);
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert!(shell.workspace.sidebar_visible);
+                assert_eq!(shell.viewport_width, 1000.);
+            })
+            .unwrap();
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
+        let new = window
+            .update(cx, |shell, _, cx| {
+                // Two panes beside a 260px sidebar would be ~365px each.
+                assert!(!shell.workspace.sidebar_visible);
+                assert!(shell.narrowest_chat(false, cx) >= MIN_CHAT_WIDTH);
+                shell.workspace.active.unwrap()
+            })
+            .unwrap();
+        window
+            .update(cx, |shell, w, cx| shell.close_pane(new, w, cx))
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.workspace.sidebar_visible))
+            .unwrap();
+        // A sidebar the user hid stays hidden when room comes back.
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
+        // Collapsed for the split; shown, then hidden again by hand.
+        cx.simulate_keystrokes("secondary-b secondary-b");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(!shell.workspace.sidebar_visible);
+                let pane = shell.workspace.active.unwrap();
+                shell.close_pane(pane, w, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(!shell.workspace.sidebar_visible))
+            .unwrap();
+    }
+    #[gpui::test]
+    fn the_sidebar_follows_the_room_however_it_changes(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        cx.update(|cx| {
+            bind_keys(cx);
+            cx.set_reduce_motion(true);
+        });
+        cx.simulate_window_resize(window.into(), gpui::size(px(1400.), px(800.)));
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(b, w, cx);
+                shell.focus_active(w, cx);
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        // Wide enough for two panes beside the sidebar.
+        cx.simulate_keystrokes("secondary-d");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.workspace.sidebar_visible))
+            .unwrap();
+        // Narrowing the window crowds the panes; the sidebar makes room.
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(!shell.workspace.sidebar_visible))
+            .unwrap();
+        // Widening it again brings the sidebar back.
+        cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.workspace.sidebar_visible))
+            .unwrap();
+        // Shown by hand while crowded, it stays until the room changes again.
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-b");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(shell.workspace.sidebar_visible))
+            .unwrap();
+        // Hidden by hand, it stays hidden however wide the window grows.
+        cx.simulate_keystrokes("secondary-b");
+        cx.simulate_resize(gpui::size(px(1600.), px(800.)));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(!shell.workspace.sidebar_visible))
+            .unwrap();
+    }
+    #[gpui::test]
+    fn the_terminal_dock_toggles_adds_closes_and_moves(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        cx.update(|cx| {
+            bind_keys(cx);
+            crate::terminal::bind(cx);
+            cx.set_reduce_motion(true);
+        });
+        window
+            .update(cx, |shell, w, cx| {
+                shell.open(b, w, cx);
+                shell.focus_active(w, cx);
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("terminal-dock").is_none());
+        cx.simulate_keystrokes("secondary-j");
+        cx.run_until_parked();
+        let project = window
+            .update(cx, |shell, w, cx| {
+                let project = shell.workspace.project.clone();
+                let dock = &shell.workspace.docks[&project];
+                assert!(dock.open);
+                assert_eq!(dock.terminals.as_slice(), std::slice::from_ref(&project));
+                assert_eq!(shell.terminals[&project].len(), 1);
+                // The new terminal has the keys.
+                assert_eq!(shell.dock_focused(w, cx), Some(0));
+                project
+            })
+            .unwrap();
+        let dock = cx.debug_bounds("terminal-dock").unwrap();
+        assert!((dock.size.height - px(220.)).abs() < px(2.));
+        // ⌘T in the dock opens another terminal, not a session tab.
+        let tabs = window.update(cx, |s, _, _| s.workspace.tabs.len()).unwrap();
+        cx.simulate_keystrokes("secondary-t");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert_eq!(shell.workspace.tabs.len(), tabs);
+                assert_eq!(shell.workspace.docks[&project].terminals.len(), 2);
+                assert_eq!(shell.workspace.docks[&project].active, 1);
+                assert_eq!(shell.dock_focused(w, cx), Some(1));
+            })
+            .unwrap();
+        assert!(cx.debug_bounds("terminal-tab-1").is_some());
+        // ⌘W closes the focused terminal; the session tab stays.
+        cx.simulate_keystrokes("secondary-w");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| {
+                assert_eq!(shell.workspace.tabs.len(), tabs);
+                assert_eq!(shell.workspace.docks[&project].terminals.len(), 1);
+                assert_eq!(shell.terminals[&project].len(), 1);
+            })
+            .unwrap();
+        // Docked right, it takes width: a narrow window gives up its sidebar.
+        cx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                shell.workspace.docks.get_mut(&project).unwrap().size = 360.;
+                shell.set_dock_side(DockSide::Right, cx);
+                assert!(!shell.workspace.sidebar_visible);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let dock = cx.debug_bounds("terminal-dock").unwrap();
+        assert!((dock.size.width - px(360.)).abs() < px(2.), "{dock:?}");
+        // ⌘J hides it and the composer takes the keys back.
+        window
+            .update(cx, |shell, w, cx| shell.focus_terminal(w, cx))
+            .unwrap();
+        cx.simulate_keystrokes("secondary-j");
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, w, cx| {
+                assert!(!shell.workspace.docks[&project].open);
+                assert_eq!(shell.dock_focused(w, cx), None);
+                assert!(shell.workspace.sidebar_visible);
+            })
+            .unwrap();
+        assert!(cx.debug_bounds("terminal-dock").is_none());
+    }
+    #[gpui::test]
+    fn closing_the_last_review_tab_removes_the_pane(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |shell, window, cx| {
+                shell.open(b, window, cx);
+                shell.open_review(
+                    crate::review::ReviewTab::Commit {
+                        cwd: "/work/gespan".into(),
+                        sha: "abcdef1".into(),
+                        short_sha: "abcdef1".into(),
+                        subject: "Fix".into(),
+                    },
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(shell.reviews.contains_key(&b));
+                assert_eq!(shell.workspace.reviews[&b].tabs.len(), 1);
+                // A chat with a file beside it: the file heads the tab while
+                // it has focus, the chat once focus goes back to it.
+                let label = shell.workspace.reviews[&b].tabs[0].label();
+                assert_eq!(shell.tab_headline(b, cx), label);
+                shell.review_focused = false;
+                shell.sessions[&b].update(cx, |s, _| s.summary.title = "Fix login".into());
+                assert_eq!(shell.tab_headline(b, cx), "Fix login");
+                let review = shell.reviews[&b].clone();
+                review.update(cx, |r, cx| r.close_active(cx));
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                assert!(!shell.reviews.contains_key(&b));
+                assert!(!shell.workspace.reviews.contains_key(&b));
+                // Rendering again never rebuilds an empty pane.
+                assert!(shell.review_for(b, cx).is_none());
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, _| assert!(!shell.reviews.contains_key(&b)))
+            .unwrap();
+    }
+    #[gpui::test]
+    fn closing_and_reopening_tabs_preserves_busy_session_draft_and_history(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, a, b) = window(cx);
+        window
+            .update(cx, |shell, w, cx| {
+                shell.sessions[&b].update(cx, |v, cx| {
+                    v.busy = true;
+                    v.input.update(cx, |i, cx| {
+                        i.replace_text_in_range(None, "A retained draft 🙂", w, cx)
+                    });
+                });
+                shell.close(b, w, cx);
+                assert_eq!(shell.workspace.active, None);
+                assert_eq!(shell.workspace.project, "/work/gespan");
+                assert!(shell.sessions[&b].read(cx).busy);
+                shell.open(a, w, cx);
+                shell.open(b, w, cx);
+                assert_eq!(shell.workspace.active, Some(b));
+                assert_eq!(
+                    shell.sessions[&b].read(cx).input.read(cx).content.as_ref(),
+                    "A retained draft 🙂"
+                );
+                shell.close(a, w, cx);
+                shell.close(b, w, cx);
+                assert!(shell.workspace.tabs.is_empty());
+                assert!(shell.workspace.active.is_none());
+                assert_eq!(shell.sessions.len(), 2);
+                shell.open(b, w, cx);
+                assert_eq!(shell.workspace.tabs, vec![b]);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let saved = locked(&shell.store).unwrap().ui_state().unwrap().unwrap();
+                let saved: Workspace = serde_json::from_str(&saved).unwrap();
+                assert_eq!(saved.tabs, vec![b]);
+                assert_eq!(
+                    shell.sessions[&a]
+                        .read(cx)
+                        .transcript
+                        .read(cx)
+                        .list
+                        .item_count(),
+                    4,
+                    "reopening a closed session must load its receipt, answer, actions and footer"
+                );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn typing_and_streaming_do_not_rebuild_sidebar_or_tabs(cx: &mut TestAppContext) {
+        let (window, _, b) = window(cx);
+        let root = window.root(cx).unwrap();
+        let chrome = root.read_with(cx, |s, _| (s.sidebar_frame.clone(), s.tabs_frame.clone()));
+        let before = (
+            chrome.0.read_with(cx, |v, _| v.renders),
+            chrome.1.read_with(cx, |v, _| v.renders),
+        );
+        assert!(
+            before.0 > 0 && before.1 > 0,
+            "the cached surfaces must have actually rendered"
+        );
+        window
+            .update(cx, |shell, w, cx| {
+                shell.sessions[&b].update(cx, |v, cx| {
+                    v.input.update(cx, |i, cx| {
+                        i.replace_text_in_range(None, "Local keystrokes", w, cx)
+                    });
+                    v.transcript.update(cx, |t, cx| {
+                        t.patch(
+                            0,
+                            vec![gespan_core::transcript::Row {
+                                role: "assistant".into(),
+                                text: "Streaming output".into(),
+                                first: true,
+                                sent_at: None,
+                            }],
+                            cx,
+                        )
+                    });
+                    cx.notify();
+                })
+            })
+            .unwrap();
+        cx.refresh().unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            chrome.0.read_with(cx, |v, _| v.renders),
+            before.0,
+            "chat changes must reuse the sidebar"
+        );
+        assert_eq!(
+            chrome.1.read_with(cx, |v, _| v.renders),
+            before.1,
+            "chat changes must reuse the tabs"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui::test]
+    fn title_particle_frames_only_invalidate_the_sidebar(cx: &mut TestAppContext) {
+        let (window, _, id) = window(cx);
+        cx.update(|cx| cx.set_reduce_motion(false));
+        // Blank tabs deliberately have no sidebar card. Mount a conversation
+        // before changing its title, so this exercises an existing label.
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |session, cx| {
+                    session.summary.has_messages = true;
+                    session.rename("Original session title".into(), cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&id].update(cx, |session, cx| {
+                    session.rename("Matching the generated title effect".into(), cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.refresh().unwrap();
+        // Deliver the title-change frame's deferred layout/hover work before
+        // measuring the subsequent decorative animation frames in isolation.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let (sidebar, tabs, transcript) = window
+            .read_with(cx, |shell, cx| {
+                (
+                    shell.sidebar_frame.clone(),
+                    shell.tabs_frame.clone(),
+                    shell.sessions[&id].read(cx).transcript.clone(),
+                )
+            })
+            .unwrap();
+        let before = (
+            sidebar.read_with(cx, |view, _| view.renders),
+            tabs.read_with(cx, |view, _| view.renders),
+            transcript.read_with(cx, |view, _| view.render_passes),
+        );
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, window, cx| {
+                assert!(
+                    window.simulate_next_frame(cx) > 0,
+                    "title requested its next frame"
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert!(sidebar.read_with(cx, |view, _| view.renders) > before.0);
+        assert_eq!(tabs.read_with(cx, |view, _| view.renders), before.1);
+        assert_eq!(
+            transcript.read_with(cx, |view, _| view.render_passes),
+            before.2
+        );
+    }
+}
