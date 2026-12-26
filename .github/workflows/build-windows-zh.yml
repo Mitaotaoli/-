@@ -17,7 +17,7 @@ jobs:
       CARGO_BUILD_JOBS: 2
       RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
